@@ -23,9 +23,10 @@ export function hit(from, to, h) {
 export function applyHit(e, h, by) {
   if (!e || e.dead || e.safe > 0) return;
   const src = G.ents.get(by), special = h.y === 'grab' || h.y === 'stop' || h.y === 'rel';
-  if (e.block && !special) { h = { ...h, d: h.d * .2, k: h.k && h.k.map(x => x * .15), s: 0, y: h.y === 'pull' ? null : h.y }; e.en = Math.max(0, e.en - 6); sfx('block', e.pos); ring(mid(e), fwd(e.yaw), 0xffffff, .3, 1, .2); }
+  if (e.block && !special) { h = { ...h, d: h.d * .2, k: h.k && h.k.map(x => x * .15), s: 0, y: h.y === 'pull' || h.y === 'orb' ? null : h.y }; e.suck = null; e.en = Math.max(0, e.en - 6); sfx('block', e.pos); ring(mid(e), fwd(e.yaw), 0xffffff, .3, 1, .2); }
   e.hp -= h.d || 0; gain(e, (h.d || 0) * .6); e.hurt = G.time; e.lastBy = by; if (h.s) e.fl = Math.max(e.fl, h.s);
   if (h.y === 'pull' && src) { const to = src.pos.clone().addScaledVector(fwd(src.yaw), 1.7).setY(src.pos.y + .1); e.fling = { v: to.sub(e.pos).divideScalar(.42), t: .42 }; e.fling.v.y += 1.5; e.vel.set(0, 0, 0); }
+  else if (h.y === 'orb') e.suck = { by, t: .4 };                      // held by a Pull Max sphere
   else if (h.y === 'grab') e.grab = { by, t: h.s || 3.4, up: h.u || 0 };
   else if (h.y === 'stop') { e.stun = Math.max(e.stun, h.s); if (e === G.me) sfx('stop'); }
   else if (h.y === 'steal') e.en = Math.max(0, e.en - 25);
@@ -36,7 +37,7 @@ export function applyHit(e, h, by) {
 }
 export function died({ id, by, m }) {
   const e = G.ents.get(id), k = G.ents.get(by); if (!e) return;
-  e.koAt = performance.now(); e.dead = true; e.deadT = 0; e.awake = false; e.grab = null; e.stun = 0; if (e.own) e.aw *= .5;
+  e.koAt = performance.now(); e.dead = true; e.deadT = 0; e.awake = false; e.grab = e.suck = null; e.stun = 0; if (e.own) e.aw *= .5;
   burst(mid(e), 0xffffff, 26, 7, .35, .6); ring(mid(e), UP, 0xffd23f, .4, 3, .5); sfx('ko', e.pos);
   if (k && k !== e) { if (k === G.me) { k.kills++; if (m === 'pullmax') k.orbKill = true; gain(k, 20); toast('Knocked out ' + e.name, 1.6); } }
   G.feed.push([(k && k !== e ? k.name + ' knocked out ' : 'Down goes ') + e.name, 5]);
@@ -138,14 +139,18 @@ export const MOVES = {
     }, () => { if (c.anim === 'barrage') anim(c, 'p2', .3); if (auth) { c.lock = 0; c.stick = null; } });
   },
   pullmax(c, p, auth) {
-    anim(c, 'raise', .7); sfx('pull', c.pos); if (auth) c.orbKill = false; const o = new Orb(BLUE, .3), D = 7; let a0 = c.yaw, dm = 0, wh = 0, stay = null, st = 0;
+    anim(c, 'raise', .7); sfx('pull', c.pos); if (auth) c.orbKill = false; const o = new Orb(BLUE, .3), D = 7; const inside = new Set(); let a0 = c.yaw, dm = 0, wh = 0, stay = null, st = 0;
     const f = {
       o, linger: false, by: c.id, update(dt) {
         st += dt; o.tick(dt); if (this.gone) return false;
         if (this.linger) { o.set(undefined, 1.7 + Math.sin(G.time * 10) * .12).at(stay); inward(stay, BLUE, 5, 3); return st < 3.05; }
         const k = clamp(st / 1.6, 0, 1), r = lerp(1.2, 5.2, k), a = a0 + st * 3.6; o.set(undefined, lerp(.3, 1.7, k)).at(V(c.pos.x - Math.sin(a) * r, c.pos.y + 1.5 + Math.sin(st * 2) * .4, c.pos.z - Math.cos(a) * r)); inward(o.pos, BLUE, 3.4, 3); spark(o.pos.clone(), V(0, .3, 0), BLUE, 1.5, .35);
         if ((wh -= dt) < 0) { wh = .9; sfx('orbit', o.pos); }
-        if (auth && (dm += dt) > .12) { dm = 0; boom(o.pos, o.r * .95); for (const e of others(c)) { const g = gap(o.pos, e); if (g < o.r + .3) hit(c, e, { d: 8, k: arr(o.pos.clone().sub(mid(e)).multiplyScalar(2.5)), s: .25, m: 'pullmax' }); else if (g < 8) hit(c, e, { d: 0, k: arr(o.pos.clone().sub(mid(e)).normalize().multiplyScalar(3.4)), m: 'pullmax' }); } }
+        if (auth && (dm += dt) > .12) {
+          dm = 0; boom(o.pos, o.r * .95);
+          // anyone near gets dragged in and carried; once inside they take damage until it ends
+          for (const e of others(c)) { const g = gap(o.pos, e); if (g < o.r + .6) inside.add(e.id); const caught = inside.has(e.id) && g < o.r + 3; if (g < 9) hit(c, e, { d: caught ? 2.8 : 0, y: 'orb', s: .3, m: 'pullmax' }); }
+        }
         if (c.dead) return false;
         if (st >= D) { if (auth && c.orbKill) { this.hold(o.pos.clone()); net.send({ k: 'lg', p: arr(o.pos) }); toast('The sphere is frozen. Hit it with Push Max!', 3); return true; } return false; }
       }, hold(q) { this.linger = true; stay = q; st = 0; sfx('ready', q); ring(q, UP, BLUE, .5, 5, .6); }, end() { burst(o.pos, BLUE, 24, 5, .4, .5); o.dispose(); G.orbs.delete(f); },

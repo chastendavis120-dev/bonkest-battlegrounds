@@ -50,7 +50,7 @@ function makeEnt(id, o) {
 const dropEnt = id => { const e = G.ents.get(id); if (e) { e.avatar.dispose(); G.ents.delete(id); } };
 function setChar(e, c) { if (!CHARS[c] || e.char === c) return; e.char = c; e.avatar.dispose(); e.avatar = new Avatar(c); arena.add(e.avatar.root); if (e.own) { e.awake = false; e.cd = [2, 2, 2, 2]; } }
 const captain = () => [net.id, ...net.peers].sort()[0] === net.id;     // one player's screen runs the dummy
-function spawn(e) { let best = null, bd = -1; for (let i = 0; i < 9; i++) { const a = rand(6.28), p = V(Math.sin(a) * 9.5, 0, Math.cos(a) * 9.5); if (p.x < -4 && p.z < -4) continue; let d = 99; for (const q of G.ents.values()) if (q !== e && !q.isDummy) d = Math.min(d, q.pos.distanceTo(p)); if (d > bd) { bd = d; best = p; } } best ||= V(0, 0, 9.5); e.pos.copy(best); e.vel.set(0, 0, 0); e.yaw = Math.atan2(best.x, best.z); look.yaw = e.yaw; look.pitch = -.12; if (G.vr) rigYaw = e.yaw - headL.yaw; Object.assign(e, { hp: 100, en: 100, dead: false, stun: 0, grab: null, fling: null, fl: 0, lock: 0, auto: null, stick: null, path: null, safe: 1.5, awake: false, cd: [0, 0, 0, 0], block: false, prev: 100 }); }
+function spawn(e) { let best = null, bd = -1; for (let i = 0; i < 9; i++) { const a = rand(6.28), p = V(Math.sin(a) * 9.5, 0, Math.cos(a) * 9.5); if (p.x < -4 && p.z < -4) continue; let d = 99; for (const q of G.ents.values()) if (q !== e && !q.isDummy) d = Math.min(d, q.pos.distanceTo(p)); if (d > bd) { bd = d; best = p; } } best ||= V(0, 0, 9.5); e.pos.copy(best); e.vel.set(0, 0, 0); e.yaw = Math.atan2(best.x, best.z); look.yaw = e.yaw; look.pitch = -.12; if (G.vr) rigYaw = e.yaw - headL.yaw; Object.assign(e, { hp: 100, en: 100, dead: false, stun: 0, grab: null, suck: null, fling: null, fl: 0, lock: 0, auto: null, stick: null, path: null, safe: 1.5, awake: false, cd: [0, 0, 0, 0], block: false, prev: 100 }); }
 
 async function enter(lobby) {
   if (G.joining) return; unlock(); sfx('click');
@@ -174,6 +174,11 @@ function physics(e, dt, w, jump, speed) {
   for (const k of ['lock', 'safe', 'stun', 'fl', 'pcd', 'dcd', 'fast', 'slow']) e[k] = Math.max(0, (e[k] || 0) - dt); for (let i = 0; i < 4; i++) e.cd[i] = Math.max(0, e.cd[i] - dt); e.hcd[0] -= dt; e.hcd[1] -= dt; e.held = !!e.grab;
   if (e.path) { const p = e.path; p.t += dt; const k = Math.min(1, p.t / p.d); e.pos.lerpVectors(p.a, p.b, k); e.pos.y = lerp(p.a.y, p.b.y, k) + 4 * p.h * k * (1 - k); e.vel.set(0, 0, 0); e.ground = false; if (k >= 1) { e.path = null; e.ground = true; } return; }
   if (e.grab) { const g = e.grab, b = G.ents.get(g.by); g.t -= dt; if (!b || b.dead || g.t <= 0) e.grab = null; else { const to = b.pos.clone().addScaledVector(fwd(b.yaw), 1.45); to.y += g.up || .12; e.pos.lerp(to, damp(26, dt)); e.vel.set(0, 0, 0); e.ground = false; e.yaw = b.yaw + Math.PI; return; } }
+  if (e.suck) {                                            // carried around inside a Pull Max sphere
+    const f = [...G.orbs].find(o => o.by === e.suck.by && !o.linger && !o.gone); e.suck.t -= dt;
+    if (!f || e.dead || e.suck.t <= 0) e.suck = null;
+    else { const to = f.o.pos.clone(); to.y = Math.max(0, to.y - 1); e.vel.copy(to.sub(e.pos)).multiplyScalar(17).clampLength(0, 32); e.fling = null; e.ground = false; e.held = true; moveBody(e.pos, e.vel, dt); return; }
+  }
   const move = V(); if (!e.dead && !(e.stun > 0) && !(e.fl > 0)) move.copy(w); let sp = speed * (e.fast > 0 ? 1.6 : 1) * (e.slow > 0 ? .5 : 1) * (e.block ? .4 : 1) * (e.lock > 0 && !e.auto ? .35 : 1);
   if (e.auto && !e.dead && !(e.stun > 0)) { e.auto.t -= dt; if (e.auto.t <= 0) e.auto = null; else { move.copy(fwd(e.yaw)); sp = e.auto.sp; } }
   if (e.stick) { const t = G.ents.get(e.stick.id); e.stick.t -= dt; if (!t || t.dead || e.stick.t <= 0) e.stick = null; else { const v = t.pos.clone().sub(e.pos).setY(0), d = v.length(); if (!G.vr && d > .3) look.yaw += Math.atan2(Math.sin(Math.atan2(-v.x, -v.z) - look.yaw), Math.cos(Math.atan2(-v.x, -v.z) - look.yaw)) * damp(12, dt); if (d > 1.35) { move.copy(v.normalize()); sp = Math.min(15, (d - 1.2) * 14); } else move.set(0, 0, 0); } }
@@ -187,7 +192,7 @@ function vitals(e, dt) {
   if (e.awake) { e.awT -= dt; e.aw = Math.max(0, e.awT / 40 * 100); if (e.char === 'jackpot') e.hp = Math.min(100, e.hp + 2.5 * dt); if (e.awT <= 0) { e.awake = false; e.aw = 0; e.cd = [1, 1, 1, 1]; toast('Awakening over', 1.5); resetHands(); } } else e.aw = Math.min(100, e.aw + .5 * dt);
 }
 function runDummy(d, dt) {
-  if (d.dead) { d.deadT += dt; d.vel.multiplyScalar(.9); if (d.deadT > 2.5) { d.dead = false; d.hp = d.prev = 100; d.pos.set(0, 0, 0); d.vel.set(0, 0, 0); d.fl = d.stun = 0; d.grab = null; ring(V(0, .1, 0), UP, 0xffd23f, .3, 2.5, .5); } return; }
+  if (d.dead) { d.deadT += dt; d.vel.multiplyScalar(.9); if (d.deadT > 2.5) { d.dead = false; d.hp = d.prev = 100; d.pos.set(0, 0, 0); d.vel.set(0, 0, 0); d.fl = d.stun = 0; d.grab = d.suck = null; ring(V(0, .1, 0), UP, 0xffd23f, .3, 2.5, .5); } return; }
   const calm = G.time - d.hurt > 4, home = V(-d.pos.x, 0, -d.pos.z), w = V(); if (calm && home.length() > .3) w.copy(home).normalize(); if (calm) d.hp = Math.min(100, d.hp + 10 * dt); let n = null, bd = 99; for (const e of G.ents.values()) if (!e.isDummy && !e.dead) { const q = e.pos.distanceTo(d.pos); if (q < bd) { bd = q; n = e; } } if (!d.grab) { const a = w.lengthSq() ? Math.atan2(-w.x, -w.z) : n ? Math.atan2(d.pos.x - n.pos.x, d.pos.z - n.pos.z) : d.yaw; d.yaw += Math.atan2(Math.sin(a - d.yaw), Math.cos(a - d.yaw)) * damp(5, dt); } physics(d, dt, w, false, 3);
 }
 

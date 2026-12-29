@@ -17,7 +17,7 @@ export const CHARS = {
       { id: 'barrage', name: 'Kick Barrage', cost: 28, cd: 10, info: 'Spin kick, then 3 seconds of punches', hand: SNAP },
     ],
     awk: [
-      { id: 'pullmax', name: 'Pull Max', cd: 9, info: 'Giant blue sphere circles you', hand: L + ', palm up, twist right hand above it' },
+      { id: 'pullmax', name: 'Pull Max', cd: 9, info: 'Giant sphere that sucks people in and keeps them', hand: L + ', palm up, twist right hand above it' },
       { id: 'pushmax', name: 'Push Max', cd: 2.5, info: 'Hold to aim, let go to shoot. Try a frozen sphere', hand: R + ', then a finger gun' },
       { id: 'purple', name: 'Purple Ball', cd: 9, info: 'Blue and red combine and erase everything', hand: BOTH },
       { id: 'stop', name: 'Stop', cd: 16, info: 'Dome: nobody inside can move, fight or see', hand: PALMS },
