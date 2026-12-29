@@ -13,12 +13,12 @@ export const CHARS = {
     base: [
       { id: 'pull', name: 'Pull', cost: 18, cd: 4, info: 'Hold to aim, let go to yank them in', hand: L + ', aim, close and pull back' },
       { id: 'push', name: 'Push', cost: 18, cd: 4, info: 'Hold, let go: a dome shoves everyone away', hand: R + ', close and shove' },
-      { id: 'drag', name: 'Drag', cost: 25, cd: 9, info: 'Grab, run 3 seconds, throw', hand: GRAB },
+      { id: 'uppercut', name: 'Uppercut', cost: 22, cd: 6, info: 'Rising punch that launches them up', hand: 'Touch thumb to ring finger' },
       { id: 'barrage', name: 'Kick Barrage', cost: 28, cd: 10, info: 'Spin kick, then 3 seconds of punches', hand: SNAP },
     ],
     awk: [
-      { id: 'pullmax', name: 'Pull Max', cd: 9, info: 'Giant sphere that sucks people in and keeps them', hand: L + ', palm up, twist right hand above it' },
-      { id: 'pushmax', name: 'Push Max', cd: 2.5, info: 'Hold to aim, let go to shoot. Try a frozen sphere', hand: R + ', then a finger gun' },
+      { id: 'pullmax', name: 'Pull Max', cd: 9, info: 'Giant sphere that sucks people in and keeps them', hand: L + ', palm up, turn right hand above it a little' },
+      { id: 'pushmax', name: 'Push Max', cd: 2.5, info: 'Hold to aim, let go to shoot. Try a frozen sphere', hand: R + ', finger gun to hold, drop your thumb to shoot' },
       { id: 'purple', name: 'Purple Ball', cd: 9, info: 'Blue and red combine and erase everything', hand: BOTH },
       { id: 'stop', name: 'Stop', cd: 16, info: 'Dome: nobody inside can move, fight or see', hand: PALMS },
     ],

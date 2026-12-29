@@ -12,22 +12,24 @@ export function read(J, side) {          // J(name) -> world position of a joint
   const st = F.map((f, i) => { const a = prox[i], b = J(f + '-phalanx-intermediate'), c = J(f + '-phalanx-distal'), d = tips[i]; return a.distanceTo(d) / (a.distanceTo(b) + b.distanceTo(c) + c.distanceTo(d) || 1); }); // 1 = straight
   const n = prox[0].clone().sub(w).cross(prox[3].clone().sub(w)).normalize().multiplyScalar(side ? 1 : -1); // out of the palm
   const palm = prox[1].clone().lerp(w, .4), curled = st.filter(s => s < .74).length;
-  const ti = th.distanceTo(tips[0]), tm = th.distanceTo(tips[1]);
+  const ti = th.distanceTo(tips[0]), tm = th.distanceTo(tips[1]), tr = th.distanceTo(tips[2]), tp = th.distanceTo(tips[3]);
   return {
     w, palm, n, knuckle: prox[1], dir: prox[1].clone().sub(w).normalize(), pointDir: tips[0].clone().sub(prox[0]).normalize(), side: prox[0].clone().sub(prox[3]).normalize(),
     fist: curled >= 3 && st[0] < .78, open: st.every(s => s > .84) && ti > .045, ok: ti < .028 && st[1] > .78 && st[2] > .76 && tm > .035,
+    two: st[0] > .86 && st[1] > .86 && st[2] < .76 && st[3] < .8, ring: tr < .027 && tr < tp && tm > .028 && ti > .035 && st[0] > .7 && st[1] > .65,
+    tip: tips[0], thumb: Math.min(...[prox[0], prox[1], J('index-finger-phalanx-intermediate'), J('middle-finger-phalanx-intermediate')].map(p => th.distanceTo(p))),   // small = thumb is down
     snap: tm < .027 && ti > .032 && st[0] > .7 && st[2] > .66, point: st[0] > .86 && st[1] < .76 && st[2] < .76 && st[3] < .8, pinch: ti < .02,
   };
 }
 
-const H = [0, 1].map(() => ({ s: 0, t: 0, hold: 0, orb: null, ref: 0, aim: null, was: null, last: V(), v: V(), snapT: 0 }));
-let run = 0;                       // 0..1, how hard you are swinging your arms
+const TURN = 1;            // how far to turn your hand for Pull Max, in radians (1 is about 57 degrees)
+const H = [0, 1].map(() => ({ s: 0, t: 0, hold: 0, orb: null, ref: 0, aim: null, was: null, last: V(), v: V(), snapT: 0, ringT: 0, run: 0, up: 0, gun: 0, dir: null }));
 let both = { awake: 0, palms: 0, spin: 0, spinQ: null, purple: 0, purpleS: 0 };
-const drop = h => { h.s = 0; h.t = 0; if (h.orb) { h.orb.dispose(); h.orb = null; } };
-export function resetHands() { run = 0; H.forEach(drop); both = { awake: 0, palms: 0, spin: 0, spinQ: null, purple: 0, purpleS: 0 }; }
+const drop = h => { h.s = 0; h.t = 0; h.up = h.gun = 0; h.dir = null; if (h.orb) { h.orb.dispose(); h.orb = null; } };
+export function resetHands() { H.forEach(drop); both = { awake: 0, palms: 0, spin: 0, spinQ: null, purple: 0, purpleS: 0 }; }
 export const orbState = () => (H[0].orb ? 1 : 0) | (H[1].orb ? 2 : 0) | (both.purple ? 4 : 0);
 // progress for the HUD: which slot is being signed and how far along (0..1)
-export const progress = i => { const me = G.me; if (!me) return 0; const s = j => H[j].s / 4; if (i === 0) return both.purple ? 0 : s(0); if (i === 1) return both.purple ? 0 : s(1); if (i === 2) return me.awake ? (both.purple ? .6 + both.purpleS * .2 : Math.min(s(0), s(1))) : 0; return me.awake ? clamp(both.palms / .5, 0, 1) : clamp(Math.max(H[0].snapT, H[1].snapT) / .16, 0, 1); };
+export const progress = i => { const me = G.me; if (!me) return 0; const s = j => H[j].s / 4; if (i === 0) return both.purple ? 0 : s(0); if (i === 1) return both.purple ? 0 : s(1); if (i === 2) return me.awake ? (both.purple ? .6 + both.purpleS * .2 : Math.min(s(0), s(1))) : clamp(Math.max(H[0].ringT, H[1].ringT) / .16, 0, 1); return me.awake ? clamp(both.palms / .5, 0, 1) : clamp(Math.max(H[0].snapT, H[1].snapT) / .16, 0, 1); };
 const colors = c => c === 'bonkest' ? [BLUE, RED] : [CHARS[c].color, CHARS[c].accent];
 
 // hands: [left,right] from read(), or null when not tracked. head: {p,f} position and forward.
@@ -44,10 +46,8 @@ export function gestures(dt, hands, head) {
   // awakening: right fist, left palm resting on its knuckles
   if (l && r && !me.awake && r.fist && !l.fist && Math.min(l.palm.distanceTo(r.knuckle), l.knuckle.distanceTo(r.knuckle)) < .085) { both.awake += dt; if (both.awake > .3) { both.awake = -2; H.forEach(drop); if (!awaken(me)) { toast(me.aw < 100 ? 'Awakening bar is not full yet' : 'Not right now', 1.2); sfx('no'); } } return out; } else both.awake = both.awake < 0 ? Math.min(0, both.awake + dt) : 0;
 
-  // run: swing your arms like you are jogging, one up while the other goes down.
-  // You run the way you are looking. It takes a couple of swings to start.
-  const [A0, B0] = H.map(q => V(0, q.v.y, q.v.dot(flat))), calm = H.every(q => q.s === 0 || q.s === 3), swing = l && r && calm && A0.dot(B0) < 0 ? Math.min(A0.length(), B0.length()) : 0;
-  run = clamp(run + (swing > .3 ? Math.min(swing, 1.6) * 3.2 : -1.9) * dt, 0, 1); if (run > .35) out.move = flat.clone().multiplyScalar(clamp(.55 + run * .6, 0, 1.15));
+  // run: index and middle finger up, the other two down, with either hand. You run where you look.
+  hands.forEach((h, i) => { const q = H[i]; q.run = h && h.two && q.s === 0 ? Math.min(.5, (q.run || 0) + dt) : 0; }); const running = H.some(q => q.run > .12); if (running) out.move = flat.clone().multiplyScalar(1.15);
   if (l && l.point && H[0].s === 0 && l.pointDir.y > .8) out.jump = true;      // point up to jump
 
   // purple: once combined it sits on the right hand until you close and open it
@@ -85,10 +85,15 @@ export function gestures(dt, hands, head) {
       if (q.s === 3) { if (h.fist) { q.s = 4; q.t = 0; q.ref = reach; q.aim = aimFrom(h, head, q.orb.pos); sfx('step'); } }
       else { const moved = (reach - q.ref) * (i ? 1 : -1); if (i ? moved < 0 : moved < 0) q.ref = reach; if (moved > .09 || q.t > 1.1) { const A = i ? aimFrom(h, head, q.orb.pos) : q.aim; drop(q); cast(me, i, A, { vr: true }); } }
     } else if (i === 0) {                              // Pull Max: left palm up, right palm above, twist
-      const up = h.n.y > .45, over = r && r.n.y < -.25 && r.palm.y > h.palm.y + .05 && Math.hypot(r.palm.x - h.palm.x, r.palm.z - h.palm.z) < .22 && r.palm.y - h.palm.y < .6;
-      if (up && over) { q.t = Math.min(q.t, 2); const m = h.palm.clone().lerp(r.palm, .5), s = r.side.clone().setY(0).normalize(); if (both.spinQ) both.spin += Math.min(.5, both.spinQ.angleTo(s)); both.spinQ = s; const k = clamp(both.spin / 3.4, 0, 1), rr = .06 + k * Math.min(.13, h.palm.distanceTo(r.palm) * .42); q.orb.set(undefined, rr).at(m); inward(m, BLUE, .5, 1 + Math.floor(k * 3)); if (Math.random() < .2) sfx('step', null, .3); if (k >= 1) { drop(q); both.spin = 0; both.spinQ = null; cast(me, 0, aimFrom(h, head), { vr: true }); } }
-      else { both.spinQ = null; both.spin = Math.max(0, both.spin - dt * 1.5); }
-    } else if (h.point && q.t > .1) { const A = { o: h.knuckle.clone().addScaledVector(h.pointDir, .12), d: h.pointDir.clone() }; drop(q); cast(me, 1, A, { vr: true }); G.pulse?.(1, 1, 90); }
+      const up = h.n.y > .45, over = r && r.n.y < -.1 && r.palm.y > h.palm.y + .05 && Math.hypot(r.palm.x - h.palm.x, r.palm.z - h.palm.z) < .28 && r.palm.y - h.palm.y < .6;
+      if (up && over) { q.t = Math.min(q.t, 2); const m = h.palm.clone().lerp(r.palm, .5), s = r.side.clone().setY(0).normalize(); if (both.spinQ) both.spin += Math.min(.5, both.spinQ.angleTo(s)); both.spinQ = s; const k = clamp(both.spin / TURN, 0, 1), rr = .06 + k * Math.min(.13, h.palm.distanceTo(r.palm) * .42); q.orb.set(undefined, rr).at(m); inward(m, BLUE, .5, 1 + Math.floor(k * 3)); if (Math.random() < .2) sfx('step', null, .3); if (k >= 1) { drop(q); both.spin = 0; both.spinQ = null; cast(me, 0, aimFrom(h, head), { vr: true }); } }
+      else { both.spinQ = null; both.spin = Math.max(0, both.spin - dt * .4); }
+    } else if (h.point) {                              // Push Max: a finger gun holds it, dropping your thumb fires
+      q.t = Math.min(q.t, 2); q.gun += dt; q.up = Math.max(q.up, h.thumb); q.dir = q.dir ? q.dir.lerp(h.pointDir, Math.min(1, dt * 9)).normalize() : h.pointDir.clone();   // smoothed, so the trigger does not jerk your aim
+      q.orb.set(undefined, .055 + Math.min(1, q.gun) * .035).at(h.tip.clone().addScaledVector(h.pointDir, q.orb.r + .03)); if (Math.random() < .4) inward(q.orb.pos, C[1], .35, 1);
+      if (q.up < .065) { if (q.gun > 1.2) toast('Lift your thumb, then drop it to shoot', .5); }
+      else if (q.gun > .15 && h.thumb < Math.max(.045, q.up * .66)) { const A = { o: h.tip.clone().addScaledVector(q.dir, .1), d: q.dir.clone() }; drop(q); cast(me, 1, A, { vr: true }); G.pulse?.(1, 1, 90); }
+    }
   });
 
   // stop sign: both palms pushed out
@@ -98,12 +103,14 @@ export function gestures(dt, hands, head) {
     const q = H[i]; if (!h) return;
     if (!me.awake && q.s === 0) {
       // grab: close your hand on someone, without swinging it
-      if (h.fist && q.was === 'open' && q.v.length() < 1.6) for (const e of G.ents.values()) if (e !== me && !e.dead && gap(h.palm, e) < .4) { cast(me, 2, aimFrom(h, head), { vr: true, near: e }); break; }
+      if (!bonk && h.fist && q.was === 'open' && q.v.length() < 1.6) for (const e of G.ents.values()) if (e !== me && !e.dead && gap(h.palm, e) < .4) { cast(me, 2, aimFrom(h, head), { vr: true, near: e }); break; }
       // kick barrage: thumb to middle finger
       q.snapT = h.snap ? q.snapT + dt : 0; if (q.snapT > .16) { q.snapT = -1; if (reason(me, 3) !== 'cooling') cast(me, 3, aimFrom(h, head), { vr: true }); }
-    } else q.snapT = 0;
-    if (h.fist) { if (q.was !== 'fist' && q.was !== 'closing') q.was = 'closing'; else q.was = 'fist'; } else if (!h.ok && !h.snap) q.was = 'open';
-    if (q.s === 0 && run < .35 && q.v.length() > 1.9) vrPunch(me, h.knuckle, q.v, i);
+      // uppercut: thumb to ring finger
+      q.ringT = bonk && h.ring ? q.ringT + dt : 0; if (q.ringT > .13) { q.ringT = -1; cast(me, 2, aimFrom(h, head), { vr: true }); }
+    } else q.snapT = q.ringT = 0;
+    if (h.fist) { if (q.was !== 'fist' && q.was !== 'closing') q.was = 'closing'; else q.was = 'fist'; } else if (!h.ok && !h.snap && !h.ring) q.was = 'open';
+    if (q.s === 0 && !q.run && q.v.length() > 1.9) vrPunch(me, h.knuckle, q.v, i);
   });
   return out;
 }

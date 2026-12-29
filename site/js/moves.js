@@ -123,11 +123,14 @@ export const MOVES = {
       if (auth) for (const e of others(c)) if (!got.has(e.id) && gap(at.clone().setY(at.y + 1), e) < r) { got.add(e.id); const v = e.pos.clone().sub(at).setY(0); if (v.length() < .1) v.copy(fwd(c.yaw)); v.normalize().multiplyScalar(25); v.y = 6.5; hit(c, e, { d: 12, k: arr(v), s: .5, m: 'push' }); burst(mid(e), RED, 14, 6, .35, .35); sfx('thud', e.pos); }
     }, () => { m.removeFromParent(); m.material.dispose(); });
   },
-  drag(c, p, auth) {
-    const t = p.t; anim(c, 'drag', 3); sfx('whoosh', c.pos); if (!t) return; let tick = 0, dm = 0, over = false;
-    if (auth) { c.auto = { t: 3, sp: 11.5 }; lock(c, 3); hit(c, t, { d: 4, y: 'grab', s: 3.5, m: 'drag' }); }
-    const stop = () => { if (over) return; over = true; if (c.anim === 'drag') anim(c, 'castR', .3); if (auth) { c.auto = null; c.lock = 0; const f = fwd(c.yaw).multiplyScalar(25); f.y = 6; if (!t.dead) hit(c, t, { d: 12, y: 'rel', k: arr(f), s: .6, m: 'drag' }); ring(mid(t), fwd(c.yaw), 0xffffff, .3, 2.4, .3); sfx('push', c.pos); } };
-    fx(3, (T, dt) => { if (!G.ents.has(t.id) || t.dead || c.dead || c.stun > 0 || (auth && c.grab)) return false; const f = fwd(c.yaw), q = c.pos.clone().addScaledVector(f, 1.3); spark(q.clone().setY(q.y + .1), V(rand(-2, 2), rand(1, 4), rand(-2, 2)), 0xffc98a, .22, .35, -9); if ((tick += dt) > .09) { tick = 0; puff(q, 2, 0xcbb7a4, .6); if (auth) { boom(q.clone().setY(q.y + 1).addScaledVector(f, .5), 1.15); if ((dm += .09) > .3) { dm = 0; hit(c, t, { d: 1.4, m: 'drag' }); } } } }, stop);
+  uppercut(c, p, auth) {
+    anim(c, 'upper', .55); sfx('whoosh', c.pos); const f = fwd(c.yaw); if (auth) { c.fling = { v: f.clone().multiplyScalar(13), t: .14 }; lock(c, .45); }
+    later(.17, () => {
+      if (c.dead || c.stun > 0 || c.grab) return; const t = auth && (p.t && !p.t.dead && c.pos.distanceTo(p.t.pos) < 2.8 ? p.t : front(c, 2.6, 1.3)), q = c.pos.clone().addScaledVector(f, 1.1);
+      for (let i = 0; i < 26; i++) { const k = i / 26; spark(q.clone().add(V(Math.sin(k * 9) * .35, .3 + k * 2.6, Math.cos(k * 9) * .35)), V(rand(-1, 1), rand(4, 9), rand(-1, 1)), k < .5 ? BLUE : RED, .45, .45); } ring(q.clone().setY(c.pos.y + 1.7), UP, 0xffffff, .2, 1.7, .3); puff(q.clone().setY(c.pos.y + .2), 6, 0xcbb7a4, .8);
+      if (!auth) return; boom(q.clone().setY(c.pos.y + 2.9), .9); if (t) { hit(c, t, { d: 17, k: [f.x * 3, 14, f.z * 3], s: .75, m: 'uppercut' }); sfx('thud', t.pos); ring(mid(t), UP, 0xfff1c4, .2, 1.8, .25); G.shake = Math.max(G.shake, .25); }
+      if (!(G.vr && c === G.me)) { c.vel.y = 8.5; c.ground = false; }          // rise with them (not in a headset, it would make you dizzy)
+    });
   },
   barrage(c, p, auth) {
     anim(c, 'spin', .38); sfx('whoosh', c.pos); let n = 0, on = false, t0 = p.t; if (!(G.vr && c === G.me)) ring(mid(c), UP, 0xffffff, .4, 2.2, .3); if (auth) lock(c, 3.4);
@@ -210,13 +213,13 @@ export function reason(c, i) {
 }
 export const moveOf = (c, i) => CHARS[c.char][c.awake ? 'awk' : 'base'][i];
 export function refuse(c, i) { const why = reason(c, i), m = moveOf(c, i); if (!why) return false; if (why === 'energy') toast('Not enough energy', 1); if (why === 'cooling') toast(m.name + ' is recharging', .9); if (why !== 'busy') sfx('no'); return true; }
-const GRABS = { drag: 3.4, slam: 3.4, cashgrab: 3.6 };
+const GRABS = { slam: 3.4, cashgrab: 3.6 };
 // aim: {o, d}, opt.vr: hands or controllers, opt.near: a target already chosen by hand
 export function cast(c, i, aim, opt = {}) {
   const m = moveOf(c, i); if (refuse(c, i)) return false;
   if (opt.vr || G.vr) { const a = pickTarget(c, aim.o, aim.d, 36, G.handsOn ? .2 : .07); if (a && ![...G.orbs].some(f => f.linger && f.o.pos.clone().sub(aim.o).angleTo(aim.d) < .3)) aim = { o: aim.o, d: mid(a).sub(aim.o).normalize() }; }   // aim help in the headset
   let t = null; if (GRABS[m.id]) { t = opt.near || front(c, GRABS[m.id]); if (!t && m.id !== 'slam') { toast('Get closer to grab someone', 1.2); sfx('no'); c.cd[i] = .6; anim(c, 'castR', .3); return false; } }
-  else if (m.id === 'pull') t = pickTarget(c, aim.o, aim.d, 28, opt.vr ? .3 : .16); else if (m.id === 'barrage') t = front(c, 5, 1.2); else if (['meteor', 'lucky777', 'lava'].includes(m.id)) t = pickTarget(c, aim.o, aim.d, 32, opt.vr ? .2 : .07);
+  else if (m.id === 'pull') t = pickTarget(c, aim.o, aim.d, 28, opt.vr ? .3 : .16); else if (m.id === 'barrage') t = front(c, 5, 1.2); else if (m.id === 'uppercut') t = front(c, 3.8, 1.2); else if (['meteor', 'lucky777', 'lava'].includes(m.id)) t = pickTarget(c, aim.o, aim.d, 32, opt.vr ? .2 : .07);
   if (!c.awake) c.en -= m.cost; c.cd[i] = m.cd; const s = Math.floor(rand(1e9));
   net.send({ k: 'c', m: m.id, o: arr(aim.o), d: [aim.d.x, aim.d.y, aim.d.z].map(v => +v.toFixed(3)), t: t?.id, s, v: opt.vr ? 1 : 0 });
   MOVES[m.id](c, { o: aim.o.clone(), d: aim.d.clone(), t, s, vr: !!opt.vr }, true); return true;

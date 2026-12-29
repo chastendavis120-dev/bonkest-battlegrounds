@@ -54,7 +54,7 @@ export function lobbyBoard() {
       text(g, 'Lobby ' + (i + 1), 76, y + 66, 50, off ? DIM : CREAM, TITLE); text(g, off ? 'Not connected' : n === null ? 'Checking who is in' : full ? 'Full' : n ? `${n} of ${MAX} players` : 'Empty', 78, y + 114, 31, full ? CORAL : DIM);
       for (let k = 0; k < MAX; k++) { g.beginPath(); g.arc(W - 300 + k * 60, y + 74, 21, 0, 7); g.fillStyle = k < (n || 0) ? CORAL : DEEP; g.fill(); }
     }
-    wrap(g, G.joining || net.status || 'Up to 4 players in each lobby', 44, 1010, W - 88, 32, G.joining ? BUTTER : DIM, 40, 3);
+    wrap(g, G.joining || net.status || (G.handsOn ? 'Run: index and middle finger up. Jump: point your left finger up. Block: cross your arms.' : 'Up to 4 players in each lobby'), 44, 1010, W - 88, 32, G.joining ? BUTTER : DIM, 40, 3);
   });
   return b;
 }
