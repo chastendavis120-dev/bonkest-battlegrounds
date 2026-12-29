@@ -6,7 +6,7 @@ import { fxRoot, updateFx, clearFx, partMat, spark, blast, ring, burst, floatTex
 import { Avatar, EYE } from './avatar.js';
 import { unlock, sfx } from './audio.js';
 import { net } from './net.js';
-import { mid, anim, applyHit, died, awaken, awakenFx, canAct, free, cast, remoteCast, punch, vrPunch, boom, sing, refuse, moveOf, handPos, pickTarget, front, hit, MOVES } from './moves.js';
+import { mid, anim, applyHit, died, awaken, awakenFx, canAct, free, cast, remoteCast, punch, vrPunch, boom, sing, refuse, moveOf, handPos, again, pickTarget, front, hit, MOVES } from './moves.js';
 import { read, gestures, resetHands, orbState, _H } from './hands.js';
 import { fighterBoard, lobbyBoard, pickBoard } from './boards.js';
 import { drawHud, vrHud, panel, veil } from './hud.js';
@@ -50,7 +50,7 @@ function makeEnt(id, o) {
 const dropEnt = id => { const e = G.ents.get(id); if (e) { e.avatar.dispose(); G.ents.delete(id); } };
 function setChar(e, c) { if (!CHARS[c] || e.char === c) return; e.char = c; e.avatar.dispose(); e.avatar = new Avatar(c); arena.add(e.avatar.root); if (e.own) { e.awake = false; e.cd = [2, 2, 2, 2]; } }
 const captain = () => [net.id, ...net.peers].sort()[0] === net.id;     // one player's screen runs the dummy
-function spawn(e) { let best = null, bd = -1; for (let i = 0; i < 9; i++) { const a = rand(6.28), p = V(Math.sin(a) * 9.5, 0, Math.cos(a) * 9.5); if (p.x < -4 && p.z < -4) continue; let d = 99; for (const q of G.ents.values()) if (q !== e && !q.isDummy) d = Math.min(d, q.pos.distanceTo(p)); if (d > bd) { bd = d; best = p; } } best ||= V(0, 0, 9.5); e.pos.copy(best); e.vel.set(0, 0, 0); e.yaw = Math.atan2(best.x, best.z); look.yaw = e.yaw; look.pitch = -.12; if (G.vr) rigYaw = e.yaw - headL.yaw; Object.assign(e, { hp: 100, en: 100, dead: false, stun: 0, grab: null, suck: null, fling: null, fl: 0, lock: 0, auto: null, stick: null, path: null, safe: 1.5, awake: false, cd: [0, 0, 0, 0], block: false, prev: 100 }); }
+function spawn(e) { let best = null, bd = -1; for (let i = 0; i < 9; i++) { const a = rand(6.28), p = V(Math.sin(a) * 9.5, 0, Math.cos(a) * 9.5); if (p.x < -4 && p.z < -4) continue; let d = 99; for (const q of G.ents.values()) if (q !== e && !q.isDummy) d = Math.min(d, q.pos.distanceTo(p)); if (d > bd) { bd = d; best = p; } } best ||= V(0, 0, 9.5); e.pos.copy(best); e.vel.set(0, 0, 0); e.yaw = Math.atan2(best.x, best.z); look.yaw = e.yaw; look.pitch = -.12; if (G.vr) rigYaw = e.yaw - headL.yaw; Object.assign(e, { hp: 100, en: 100, dead: false, stun: 0, grab: null, suck: null, fling: null, fl: 0, lock: 0, dbl: null, auto: null, stick: null, path: null, safe: 1.5, awake: false, cd: [0, 0, 0, 0], block: false, prev: 100 }); }
 
 async function enter(lobby) {
   if (G.joining) return; unlock(); sfx('click');
@@ -103,7 +103,7 @@ addEventListener('keyup', e => { keys[e.code] = false; const i = ['Digit1', 'Dig
 /* Hold to charge, let go to fire. from: 0 left hand, 1 right hand, null for the keyboard. */
 let hold = null;
 function press4(slot, from = null) {
-  const m = G.me; if (hold) return; const mv = moveOf(m, slot); if (!HOLD.has(mv.id)) { cast(m, slot, from === null ? deskAim() : handAim(from), {}); return; }
+  const m = G.me; if (hold) return; const mv = moveOf(m, slot); if (!HOLD.has(mv.id)) { cast(m, slot, from === null ? deskAim() : handAim(from), { hand: from ?? 1 }); return; }
   if (refuse(m, slot)) return; const hand = from ?? (slot === 0 ? 0 : 1); hold = { slot, from, hand, id: mv.id, t: 0, orb: new Orb(slot === 0 ? 0x2f8cff : 0xff3048, .01) }; sfx('ready', m.pos, .6); G.holding = slot;
 }
 function letGo(slot) { if (!hold || hold.slot !== slot) return; const h = hold; endHold(); cast(G.me, slot, h.from === null ? deskAim() : handAim(h.from), {}); }
@@ -221,7 +221,7 @@ function step(now, frame) {
     if ((sendT += dt) > .07) { sendT = 0; net.flush(pack(m)); }
   } else if (vr) lastHead.copy(headL.p);
   if (G.mode === 'hub') { pickB.tick(dt); lobB.tick?.(dt); } else if (G.me && G.me.pos.distanceTo(swapB.root.position) < 16) swapB.tick(dt);
-  runHold(dt); G.cam = camera.position; G.camQ = camera.quaternion; updateWorld(dt); updateFx(dt); G.shake = Math.max(0, G.shake - dt * 1.6);
+  G.again = G.mode === 'game' && G.me && again(G.me) ? 0 : -1; runHold(dt); G.cam = camera.position; G.camQ = camera.quaternion; updateWorld(dt); updateFx(dt); G.shake = Math.max(0, G.shake - dt * 1.6);
   if (!vr && !G.vr) {
     const c = camera; if (G.mode === 'hub' || !G.me) { const wide = innerWidth / innerHeight > 1.25, half = Math.tan(25 * Math.PI / 180) * c.aspect; if (c.fov !== 50) { c.fov = 50; c.updateProjectionMatrix(); } $('flip').hidden = wide; const px = wide ? .02 : view ? 2.32 : -1.6, need = wide ? 3.95 / half : (view ? 1.6 : 2.1) / half, z = -3.3 + Math.max(3.75, need); const mx = wide ? (mouse.x / innerWidth - .5) * .25 : 0; c.position.lerp(V(px + mx, 1.72, z).add(HUB), c.userData.hub ? damp(8, dt) : 1); c.userData.hub = true; c.lookAt(HUB.x + px + mx * .4, HUB.y + 1.62, HUB.z - 3.4); hover(hubRay()); renderer.domElement.style.cursor = hubRay()?.id ? 'pointer' : 'default'; }
     else { c.userData.hub = false; if (c.fov !== 74) { c.fov = 74; c.updateProjectionMatrix(); } renderer.domElement.style.cursor = 'none'; if (keys.KeyE) look.yaw -= 2.2 * dt; const m = G.me, q = new THREE.Quaternion().setFromEuler(new THREE.Euler(look.pitch, look.yaw, 0, 'YXZ')), sp = m.ground ? Math.min(1, Math.hypot(m.vel.x, m.vel.z) / 7) : 0; bob += dt * 10.5 * sp; eyeY = lerp(eyeY, m.dead ? .45 : EYE, damp(8, dt)); shake.set(rand(-1, 1), rand(-1, 1), rand(-1, 1)).multiplyScalar(G.shake * .09); c.position.copy(m.pos).add(V(0, eyeY + Math.abs(Math.sin(bob)) * .035 * sp, 0)).add(shake); c.quaternion.copy(q); hover(pickBoard([swapB], camPos(), camDir(), 13)); }

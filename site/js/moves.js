@@ -3,7 +3,7 @@ import { V, UP, G, clamp, rand, fwd, arr, vec, num, toast, lerp, seeded } from '
 import { CHARS, AWAKE_TIME } from './chars.js';
 import { net } from './net.js';
 import { smash, crater, rayWorld, solidAt } from './world.js';
-import { Orb, BLUE, RED, PURPLE, GOLD, LAVA, burst, spark, ring, slash, blast, flash, inward, puff, fxRoot, floatText } from './fx.js';
+import { Orb, BLUE, RED, PURPLE, GOLD, LAVA, burst, spark, ring, slash, blast, flash, inward, puff, debris, fxRoot, floatText } from './fx.js';
 import { sfx, song, BUILD } from './audio.js';
 
 /* ================= hits, health and awakening ================= */
@@ -175,7 +175,22 @@ export const MOVES = {
   },
 
   /* ---- The Bessal ---- */
-  knock(c, p, auth) { anim(c, 'p1', .3); sfx('whoosh', c.pos); const f = p.d.clone().setY(0).normalize(); if (auth) { c.fling = { v: f.clone().multiplyScalar(17), t: .26 }; lock(c, .7); } let a = false, t1 = null; fx(.72, t => { spark(mid(c), V(rand(-1, 1), rand(-1, 1), rand(-1, 1)), LAVA, .4, .3); if (!auth) return; if (!a && t < .4) { const e = front(c, 2.1, 1.3); if (e) { a = true; t1 = e; c.fling = null; c.vel.set(0, 0, 0); hit(c, e, { d: 9, s: .6, m: 'knock' }); sfx('punch', e.pos); ring(mid(e), f, 0xffffff, .1, 1, .2); } else if (solidAt(mid(c).addScaledVector(f, .8))) boom(mid(c).addScaledVector(f, 1), 1.3); } if (a && t > .5 && t1) { const k = f.clone().multiplyScalar(16); k.y = 5; hit(c, t1, { d: 12, k: arr(k), s: .4, m: 'knock' }); blast(mid(t1), LAVA, 1.3); net.send({ k: 'fx', n: 'bl', p: arr(mid(t1)), r: 1.3 }); sfx('thud', t1.pos); t1 = null; anim(c, 'p0', .3); } }); },
+double(c, p, auth) {                                     // punch one: if it lands you have WINDOW seconds to punch again
+    anim(c, 'p1', .32); sfx('whoosh', c.pos); const f = p.d.clone().setY(0).normalize(); if (auth) { c.fling = { v: f.clone().multiplyScalar(17), t: .26 }; lock(c, .4); c.dbl = null; } let done = false;
+    fx(.4, () => {
+      spark(handPos(c, 0), V(rand(-1, 1), rand(-1, 1), rand(-1, 1)), LAVA, .3, .25); if (!auth || done) return; const e = front(c, 2.1, 1.3);
+      if (e) { done = true; c.fling = null; c.vel.set(0, 0, 0); c.lock = 0; hit(c, e, { d: 9, s: .7, m: 'double' }); const q = mid(e).lerp(mid(c), .25).setY(c.pos.y + 1.35); sfx('punch', q); ring(q, f, 0xffffff, .1, 1, .2); burst(q, LAVA, 14, 5, .3, .3); net.send({ k: 'fx', n: 'pu', p: arr(q) }); c.dbl = { id: e.id, from: G.time, to: G.time + WINDOW }; if (c === G.me) { sfx('ready', c.pos, .8); G.pulse?.(0, .6, 80); G.pulse?.(1, .6, 80); } }
+      else if (solidAt(mid(c).addScaledVector(f, .8))) { done = true; boom(mid(c).addScaledVector(f, 1), 1.3); }
+    });
+  },
+  sparkpunch(c, p, auth) {                                   // punch two: black and red sparks. p.s is the hand
+    const i = p.s % 2, t = p.t; anim(c, i ? 'p0' : 'p1', .4); sfx('swing', c.pos); if (auth) { lock(c, .3); if (t && t.pos.distanceTo(c.pos) > 1.6) c.fling = { v: t.pos.clone().sub(c.pos).setY(0).normalize().multiplyScalar(15), t: .1 }; }
+    boltFx(() => handPos(c, i), .5, .6);
+    later(.1, () => {
+      const q = t ? mid(t).lerp(mid(c), .12).setY(c.pos.y + 1.25) : handPos(c, i), f = fwd(c.yaw); sfx('blackspark', q); flash(q, RED, 130); boltFx(() => q, .45, 1.15); burst(q, RED, 40, 8, .2, .5); ring(q, f, RED, .15, 1.1, .28); debris(q, f.clone().multiplyScalar(6), INKY, .04, 26); G.shake = Math.max(G.shake, c === G.me || t === G.me ? .55 : .2);
+      if (auth && t && !t.dead) { const k = f.clone().multiplyScalar(18); k.y = 6; hit(c, t, { d: 21, k: arr(k), s: .6, m: 'sparkpunch' }); G.pulse?.(0, 1, 160); G.pulse?.(1, 1, 160); }
+    });
+  },
   shards(c, p, auth) { anim(c, 'castR', .35); sfx('whoosh', c.pos); for (let i = -2; i <= 2; i++) shoot(c, auth, { p: p.o, v: p.d.clone().applyAxisAngle(UP, i * .09).multiplyScalar(36), look: 'shard', color: LAVA, r: .3, size: .2, dmg: 5.5, kb: 3, grav: 4, life: .9, boomR: .7, m: 'shards', trail: q => spark(q, V(), LAVA, .16, .2), onEnd: q => burst(q, 0xe2683c, 8, 4, .2, .3, -8) }); },
   slam(c, p, auth) { anim(c, 'smash', .8); const t = p.t; if (auth) { lock(c, .75); if (t) hit(c, t, { d: 3, y: 'grab', s: .5, u: 1.7, m: 'slam' }); } later(.42, () => { const q = c.pos.clone().addScaledVector(fwd(c.yaw), 1.3); q.y = c.pos.y; if (auth && t && !t.dead) hit(c, t, { d: 19, y: 'rel', k: [0, 9, 0], s: .7, m: 'slam' }); if (auth) { boom(q.clone().setY(q.y + .4), 1.8); if (!t) area(c, q, 2.2, 9, 8, 'slam'); } crater(q, 2.3); puff(q, 10, 0xcbb7a4, 2); ring(q.clone().setY(q.y + .1), UP, LAVA, .4, 3.4, .4); burst(q, LAVA, 30, 8, .3, .5, -14); sfx('boom', q); G.shake = Math.max(G.shake, .35); }); },
   stomp(c, p, auth) { anim(c, 'stomp', .55); if (auth) lock(c, .5); later(.26, () => { const at = c.pos.clone().setY(c.pos.y + .12), got = new Set(); crater(at, 2.6); sfx('boom', at); G.shake = Math.max(G.shake, .3); for (let i = 0; i < 3; i++) later(i * .06, () => ring(at, UP, i ? LAVA : 0xffffff, .5, 8.4, .5)); if (auth) boom(at.clone().setY(at.y + .3), 1.6); fx(.5, (t, dt, k) => { const r = 8.4 * (1 - (1 - k) ** 2); for (let i = 0; i < 3; i++) { const a = rand(6.28); spark(at.clone().add(V(Math.cos(a) * r, 0, Math.sin(a) * r)), V(0, rand(3, 7), 0), LAVA, .35, .4, -14); } if (auth) for (const e of others(c)) if (!got.has(e.id) && Math.hypot(e.pos.x - at.x, e.pos.z - at.z) < r + .4 && Math.abs(e.pos.y - at.y) < 1.2) { got.add(e.id); const v = e.pos.clone().sub(at).setY(0).normalize().multiplyScalar(4); v.y = 12; hit(c, e, { d: 14, k: arr(v), s: .5, m: 'stomp' }); } }); }); },
@@ -207,7 +222,30 @@ export function sing(c, at, auth) {
     () => { o.dispose(); if (G.mode !== 'game') return; for (let i = 0; i < 4; i++) later(i * .09, () => blast(at, i % 2 ? 0xffffff : PURPLE, 13 - i * 2, true)); sfx('bigboom', at, 1.4); G.shake = 1; crater(at.clone().setY(0), 13); if (auth) { boom(at, 15.5); area(c, at, 16, 90, 30, 'purplesong', { up: 14 }); } fx(.8, () => { for (let i = 0; i < 6; i++) spark(at.clone().setY(rand(0, 26)), V(rand(-2, 2), rand(8, 20), rand(-2, 2)), PURPLE, 2.6, .5); }); });
 }
 
+/* ---------- black and red lightning ---------- */
+const INKY = new THREE.Color(0x0a0306);
+const boltK = new THREE.MeshBasicMaterial({ color: 0x050104, side: THREE.DoubleSide, transparent: true, depthWrite: false }), boltR = new THREE.MeshBasicMaterial({ color: 0xf20d26, side: THREE.DoubleSide, transparent: true, opacity: .9, depthWrite: false });
+// jagged bolts bursting out of a point, redrawn many times a second so they crackle
+function boltFx(where, life, len) {
+  const N = 15, S = 6, thin = new Float32Array(N * S * 36), wide = new Float32Array(N * S * 36), mk = (a, m) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(a, 3)); const o = new THREE.Mesh(g, m); o.frustumCulled = false; fxRoot.add(o); return o; }, R = mk(wide, boltR), K = mk(thin, boltK); R.renderOrder = 5; K.renderOrder = 6; let n = 0;
+  const A = V(), B = V(), D = V(), U = V(), W = V(), quad = (arr, o, w) => { let j = o; for (const X of [U, W]) { const p = [A.clone().addScaledVector(X, w), A.clone().addScaledVector(X, -w), B.clone().addScaledVector(X, w * .7), B.clone().addScaledVector(X, -w * .7)]; for (const i of [0, 1, 2, 2, 1, 3]) { arr[j++] = p[i].x; arr[j++] = p[i].y; arr[j++] = p[i].z; } } };
+  fx(life, (t, dt, k) => {
+    if ((n -= dt) > 0) return; n = .045; const at = where(), fade = 1 - k * .7;
+    for (let b = 0; b < N; b++) {
+      A.copy(at); D.set(rand(-1, 1), rand(-1, 1), rand(-1, 1)).normalize(); const L = len * rand(.45, 1) * fade / S;
+      for (let s = 0; s < S; s++) { B.copy(A).addScaledVector(D, L).add(V(rand(-1, 1), rand(-1, 1), rand(-1, 1)).multiplyScalar(L * .75)); U.copy(B).sub(A).cross(V(.3, 1, .2)).normalize(); W.copy(B).sub(A).cross(U).normalize(); const w = .017 * Math.min(1, len) * (1 - s / S * .8) * fade, o = (b * S + s) * 36; quad(thin, o, w); quad(wide, o, w * 2.3); A.copy(B); }
+    }
+    K.geometry.attributes.position.needsUpdate = R.geometry.attributes.position.needsUpdate = true; for (let i = 0; i < 3; i++) spark(at, V(rand(-5, 5), rand(-3, 6), rand(-5, 5)), RED, .16, .35, -9);
+  }, () => { for (const o of [K, R]) { o.removeFromParent(); o.geometry.dispose(); } });
+}
+
 /* ================= using a move ================= */
+const WINDOW = .5;                                           // seconds to land Double Punch's second hit
+export const again = c => !!c.dbl && G.time < c.dbl.to && canAct(c);
+export function secondPunch(c, hand = 1) {
+  if (!again(c)) return false; const t = G.ents.get(c.dbl.id); c.dbl = null; if (!t || t.dead || t.pos.distanceTo(c.pos) > 3.6) return false; const d = fwd(c.yaw), o = mid(c);
+  net.send({ k: 'c', m: 'sparkpunch', o: arr(o), d: arr(d), t: t.id, s: hand }); MOVES.sparkpunch(c, { o, d, t, s: hand }, true); return true;
+}
 export function reason(c, i) {
   const m = moveOf(c, i); if (!canAct(c)) return 'stuck'; if (c.lock > 0 || c.block) return 'busy'; if (c.cd[i] > 0) return 'cooling'; if (!c.awake && c.en < m.cost) return 'energy'; return '';
 }
@@ -216,7 +254,7 @@ export function refuse(c, i) { const why = reason(c, i), m = moveOf(c, i); if (!
 const GRABS = { slam: 3.4, cashgrab: 3.6 };
 // aim: {o, d}, opt.vr: hands or controllers, opt.near: a target already chosen by hand
 export function cast(c, i, aim, opt = {}) {
-  const m = moveOf(c, i); if (refuse(c, i)) return false;
+  const m = moveOf(c, i); if (m.id === 'double' && secondPunch(c, opt.hand ?? 1)) return true; if (refuse(c, i)) return false;
   if (opt.vr || G.vr) { const a = pickTarget(c, aim.o, aim.d, 36, G.handsOn ? .2 : .07); if (a && ![...G.orbs].some(f => f.linger && f.o.pos.clone().sub(aim.o).angleTo(aim.d) < .3)) aim = { o: aim.o, d: mid(a).sub(aim.o).normalize() }; }   // aim help in the headset
   let t = null; if (GRABS[m.id]) { t = opt.near || front(c, GRABS[m.id]); if (!t && m.id !== 'slam') { toast('Get closer to grab someone', 1.2); sfx('no'); c.cd[i] = .6; anim(c, 'castR', .3); return false; } }
   else if (m.id === 'pull') t = pickTarget(c, aim.o, aim.d, 28, opt.vr ? .3 : .16); else if (m.id === 'barrage') t = front(c, 5, 1.2); else if (m.id === 'uppercut') t = front(c, 3.8, 1.2); else if (['meteor', 'lucky777', 'lava'].includes(m.id)) t = pickTarget(c, aim.o, aim.d, 32, opt.vr ? .2 : .07);
@@ -230,10 +268,11 @@ export function remoteCast(c, e) {
 
 /* ================= basic punches ================= */
 export function punch(c) {
-  if (!free(c) || c.pcd > 0) return; c.combo = G.time - (c.lastP || 0) < .9 ? (c.combo + 1) % 4 : 0; c.lastP = G.time; const n = c.combo, last = n === 3; c.pcd = last ? .55 : .24; anim(c, 'p' + n, last ? .36 : .24); sfx('swing', c.pos); const f = fwd(c.yaw), t = front(c, 2.5, 1.1);
+  if (secondPunch(c)) return; if (!free(c) || c.pcd > 0) return; c.combo = G.time - (c.lastP || 0) < .9 ? (c.combo + 1) % 4 : 0; c.lastP = G.time; const n = c.combo, last = n === 3; c.pcd = last ? .55 : .24; anim(c, 'p' + n, last ? .36 : .24); sfx('swing', c.pos); const f = fwd(c.yaw), t = front(c, 2.5, 1.1);
   later(.07, () => { if (t && !t.dead) { const k = f.clone().multiplyScalar(last ? 14 : 1.5); k.y = last ? 5 : 0; hit(c, t, { d: last ? 7 : 3.5, k: arr(k), s: last ? .5 : .4, m: 'punch' }); const q = mid(t).lerp(mid(c), .25).setY(c.pos.y + 1.35); ring(q, f, 0xffffff, .1, last ? 1.3 : .7, .18); burst(q, 0xfff1c4, last ? 18 : 8, 5, .28, .25); sfx(last ? 'thud' : 'punch', q); net.send({ k: 'fx', n: 'pu', p: arr(q) }); } else boom(c.pos.clone().addScaledVector(f, 1.2).setY(c.pos.y + 1.1), last ? .8 : .35); });
 }
 export function vrPunch(c, p, v, hand) {
+  if (again(c) && G.time > c.dbl.from + .1 && secondPunch(c, hand)) { c.hcd[hand] = .4; return; }
   if (!canAct(c) || c.lock > 0 || c.hcd[hand] > 0) return; const sp = v.length();
   for (const e of others(c)) if (gap(p, e) < .16) { c.hcd[hand] = .28; const k = v.clone().normalize().multiplyScalar(sp * 2.1); k.y = Math.max(1, k.y); hit(c, e, { d: clamp(2 + sp * 1.3, 3, 11), k: arr(k), s: .4, m: 'punch' }); ring(p, v, 0xffffff, .05, .5 + sp * .1, .18); burst(p, 0xfff1c4, 10, 4, .2, .25); sfx(sp > 4 ? 'thud' : 'punch', p); G.pulse?.(hand, .8, 60); net.send({ k: 'fx', n: 'pu', p: arr(p) }); return; }
   if (sp > 2.6 && solidAt(p)) { c.hcd[hand] = .3; boom(p, .5); G.pulse?.(hand, .6, 50); }

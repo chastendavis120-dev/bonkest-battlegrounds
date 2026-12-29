@@ -27,7 +27,7 @@ export const CHARS = {
     name: 'The Bessal', tag: 'A cracked pot with something angry inside.', awkName: 'Let It Out',
     color: '#e2683c', accent: '#ffb02e', skin: '#b9583a',
     base: [
-      { id: 'knock', name: 'Double Knock', cost: 15, cd: 4, info: 'Lunge punch that hits twice', hand: L },
+      { id: 'double', name: 'Double Punch', cost: 15, cd: 4, info: 'When it hits, press again fast for sparks', hand: L + '. When it hits, swing again fast' },
       { id: 'shards', name: 'Pot Shards', cost: 15, cd: 4, info: 'Throw a fan of sharp clay', hand: R },
       { id: 'slam', name: 'Slam Dunk', cost: 25, cd: 8, info: 'Grab someone and plant them', hand: GRAB },
       { id: 'stomp', name: 'Big Stomp', cost: 25, cd: 8, info: 'Shockwave that launches everyone', hand: SNAP },
