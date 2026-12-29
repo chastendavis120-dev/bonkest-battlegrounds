@@ -1,6 +1,6 @@
 {
   // This must match the site's name in the Cloudflare dashboard exactly.
-  "name": "drop-910fe582-0da",
+  "name": "drop-3d0c54e0-a6b",
   "compatibility_date": "2026-12-01",
   "assets": { "directory": "./site" }
 }
