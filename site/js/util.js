@@ -19,6 +19,6 @@ export const seeded = s => () => { s |= 0; s = s + 0x6D2B79F5 | 0; let t = Math.
 // Shared game state.
 export const G = {
   mode: 'hub', time: 0, ents: new Map(), me: null, dummy: null, fx: [], vr: false, handsOn: false,
-  shake: 0, toastText: '', toastT: 0, feed: [], charId: 'bonkest', name: 'Player', lobby: -1,
+  shake: 0, toastText: '', toastT: 0, feed: [], charId: 'bonkest', name: 'Player', lobby: -1, again: -1, holding: -1, drawing: false,
 };
 export const toast = (t, s = 2) => { G.toastText = t; G.toastT = s; };

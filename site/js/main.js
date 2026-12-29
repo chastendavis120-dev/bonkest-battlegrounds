@@ -6,7 +6,7 @@ import { fxRoot, updateFx, clearFx, partMat, spark, blast, ring, burst, floatTex
 import { Avatar, EYE } from './avatar.js';
 import { unlock, sfx } from './audio.js';
 import { net } from './net.js';
-import { mid, anim, applyHit, died, awaken, awakenFx, canAct, free, cast, remoteCast, punch, vrPunch, boom, sing, refuse, moveOf, handPos, again, pickTarget, front, hit, MOVES } from './moves.js';
+import { mid, anim, applyHit, died, awaken, awakenFx, canAct, free, cast, remoteCast, punch, vrPunch, boom, sing, refuse, moveOf, handPos, again, HeldArrow, tickChamber, chargeFx, startWar, endWar, mash, pickTarget, front, hit, MOVES } from './moves.js';
 import { read, gestures, resetHands, orbState, _H } from './hands.js';
 import { fighterBoard, lobbyBoard, pickBoard } from './boards.js';
 import { drawHud, vrHud, panel, veil } from './hud.js';
@@ -50,7 +50,7 @@ function makeEnt(id, o) {
 const dropEnt = id => { const e = G.ents.get(id); if (e) { e.avatar.dispose(); G.ents.delete(id); } };
 function setChar(e, c) { if (!CHARS[c] || e.char === c) return; e.char = c; e.avatar.dispose(); e.avatar = new Avatar(c); arena.add(e.avatar.root); if (e.own) { e.awake = false; e.cd = [2, 2, 2, 2]; } }
 const captain = () => [net.id, ...net.peers].sort()[0] === net.id;     // one player's screen runs the dummy
-function spawn(e) { let best = null, bd = -1; for (let i = 0; i < 9; i++) { const a = rand(6.28), p = V(Math.sin(a) * 9.5, 0, Math.cos(a) * 9.5); if (p.x < -4 && p.z < -4) continue; let d = 99; for (const q of G.ents.values()) if (q !== e && !q.isDummy) d = Math.min(d, q.pos.distanceTo(p)); if (d > bd) { bd = d; best = p; } } best ||= V(0, 0, 9.5); e.pos.copy(best); e.vel.set(0, 0, 0); e.yaw = Math.atan2(best.x, best.z); look.yaw = e.yaw; look.pitch = -.12; if (G.vr) rigYaw = e.yaw - headL.yaw; Object.assign(e, { hp: 100, en: 100, dead: false, stun: 0, grab: null, suck: null, fling: null, fl: 0, lock: 0, dbl: null, auto: null, stick: null, path: null, safe: 1.5, awake: false, cd: [0, 0, 0, 0], block: false, prev: 100 }); }
+function spawn(e) { let best = null, bd = -1; for (let i = 0; i < 9; i++) { const a = rand(6.28), p = V(Math.sin(a) * 9.5, 0, Math.cos(a) * 9.5); if (p.x < -4 && p.z < -4) continue; let d = 99; for (const q of G.ents.values()) if (q !== e && !q.isDummy) d = Math.min(d, q.pos.distanceTo(p)); if (d > bd) { bd = d; best = p; } } best ||= V(0, 0, 9.5); e.pos.copy(best); e.vel.set(0, 0, 0); e.yaw = Math.atan2(best.x, best.z); look.yaw = e.yaw; look.pitch = -.12; if (G.vr) rigYaw = e.yaw - headL.yaw; Object.assign(e, { hp: 100, en: 100, dead: false, stun: 0, grab: null, suck: null, fling: null, fl: 0, lock: 0, dbl: null, brk: 0, counter: 0, charge: null, charging: false, war: null, doom: null, rooted: false, stunBy: null, track: null, auto: null, stick: null, path: null, safe: 1.5, awake: false, cd: [0, 0, 0, 0], block: false, prev: 100 }); }
 
 async function enter(lobby) {
   if (G.joining) return; unlock(); sfx('click');
@@ -60,7 +60,7 @@ async function enter(lobby) {
   G.me.aimNow = () => (G.vr ? handAim(1) : deskAim()).d; hub.visible = false; redraw(); toast(lobby < 0 ? 'Hit the dummy to fill your awakening bar' : 'Lobby ' + (lobby + 1), 3); if (!G.vr) lockMouse();
 }
 export function leave(msg) {
-  if (G.mode !== 'game') return; endHold(); net.leave(); clearFx(); G.orbs.clear(); for (const id of [...G.ents.keys()]) dropEnt(id); G.me = G.dummy = null; G.mode = 'hub'; hub.visible = true; resetWorld(); resetHands(); hubAlign = true; try { document.exitPointerLock?.(); } catch { } G.joining = msg || ''; if (msg) setTimeout(() => { G.joining = ''; lobB.redraw(); }, 4000); redraw();
+  if (G.mode !== 'game') return; endHold(); net.leave(); clearFx(); G.orbs.clear(); G.domes.clear(); for (const id of [...G.ents.keys()]) dropEnt(id); G.me = G.dummy = null; G.mode = 'hub'; hub.visible = true; resetWorld(); resetHands(); hubAlign = true; try { document.exitPointerLock?.(); } catch { } G.joining = msg || ''; if (msg) setTimeout(() => { G.joining = ''; lobB.redraw(); }, 4000); redraw();
 }
 function press(id) {
   if (!id) return; unlock(); if (id.startsWith('char:')) { G.charId = id.slice(5); store.set('bonk-char', G.charId); sfx('click'); if (G.me) setChar(G.me, G.charId); redraw(); } else if (id === 'solo') enter(-1); else if (id.startsWith('lobby:')) enter(+id.slice(6)); else if (id === 'leave') { sfx('click'); leave(); }
@@ -68,18 +68,19 @@ function press(id) {
 function hover(h, src) { const id = h?.id || null; for (const b of boards()) { const v = h?.board === b ? id : null; if (b.hover !== v) { b.hover = v; b.redraw(); if (v) sfx('hover'); } } }
 
 /* ================= multiplayer ================= */
-const pack = e => { const s = { n: e.name, c: IDS.indexOf(e.char), p: arr(e.pos), v: arr(e.vel), y: r2(e.yaw), i: r2(e.pitch), hp: Math.round(e.hp), a: e.awake ? 1 : 0, x: e.dead ? 1 : 0, b: e.block ? 1 : 0, t: e.stun > 0 ? 1 : 0, g: e.ground ? 1 : 0, q: e.grab ? 1 : 0, k: e.kills, m: ['p0', 'p1', 'p2', 'p3'].includes(e.anim) || hold ? e.anim : '' }; if (hold) s.o = 1 << hold.hand; if (G.vr && e.pose) { const P = e.pose; s.h = [...arr(P.h), ...P.q.toArray().map(r2), ...arr(P.l), ...arr(P.r)]; s.o = orbState() | (s.o || 0); } if (G.dummy?.own) { const d = G.dummy; s.d = [...arr(d.pos), r2(d.yaw), Math.round(d.hp), d.dead ? 1 : 0, d.stun > 0 ? 1 : 0]; } return s; };
+const pack = e => { const s = { n: e.name, c: IDS.indexOf(e.char), p: arr(e.pos), v: arr(e.vel), y: r2(e.yaw), i: r2(e.pitch), hp: Math.round(e.hp), a: e.awake ? 1 : 0, x: e.dead ? 1 : 0, b: e.block ? 1 : 0, t: e.stun > 0 ? 1 : 0, g: e.ground ? 1 : 0, q: e.grab ? 1 : 0, k: e.kills, m: ['p0', 'p1', 'p2', 'p3'].includes(e.anim) || hold ? e.anim : '' }; if (G.drawing) s.m = 'draw'; if (e.charging) s.ch = 1; if (e.war) s.w = e.war.n; if (hold && hold.id !== 'flamearrow') s.o = 1 << hold.hand; if (G.vr && e.pose) { const P = e.pose; s.h = [...arr(P.h), ...P.q.toArray().map(r2), ...arr(P.l), ...arr(P.r)]; s.o = orbState() | (s.o || 0); } if (G.dummy?.own) { const d = G.dummy; s.d = [...arr(d.pos), r2(d.yaw), Math.round(d.hp), d.dead ? 1 : 0, d.stun > 0 ? 1 : 0]; } return s; };
 net.onState = (id, s) => {
   if (G.mode !== 'game') return; let e = G.ents.get(id); const fresh = !e; if (fresh) { e = makeEnt(id, { char: IDS[num(s.c, 0, 0, 2) | 0] }); e.pos.copy(vec(s.p)); G.feed.push([String(s.n || 'Player').slice(0, 16) + ' joined', 4]); if (captain()) { const l = broken(); for (let i = 0; i < l.length; i += 500) net.send({ k: 'w', l: l.slice(i, i + 500) }); } }
   e.seen = performance.now(); e.name = String(s.n || 'Player').slice(0, 16); setChar(e, IDS[num(s.c, 0, 0, 2) | 0]); e.tp.copy(vec(s.p)); e.vel.copy(vec(s.v)); e.tyaw = num(s.y, 0, -1e4, 1e4); e.pitch = num(s.i); e.hp = num(s.hp, 100, 0, 100); e.kills = num(s.k, 0, 0, 999) | 0; e.block = !!s.b; e.stun = s.t ? 1 : 0; e.ground = !!s.g; e.held = !!s.q; if (e.dead && !s.x) { e.dead = false; e.prev = e.hp; e.pos.copy(e.tp); } if (s.x) e.dead = true;
-  if (s.a && !e.awake) awakenFx(e); e.awake = !!s.a; if (['castL', 'castR'].includes(s.m)) { if (e.anim !== s.m) anim(e, s.m, .3); e.animT = 0; } else if (['p0', 'p1', 'p2', 'p3'].includes(s.m) && e.anim !== s.m && !['barrage', 'upper', 'spin'].includes(e.anim)) anim(e, s.m, .3);
+  if (s.a && !e.awake) awakenFx(e); e.awake = !!s.a; e.charging = !!s.ch; if (s.w !== undefined) e.warN = num(s.w, 0, 0, 300); if (['castL', 'castR', 'draw'].includes(s.m)) { if (e.anim !== s.m) anim(e, s.m, .3); e.animT = 0; } else if (['p0', 'p1', 'p2', 'p3'].includes(s.m) && e.anim !== s.m && !['barrage', 'upper', 'spin'].includes(e.anim)) anim(e, s.m, .3);
   if (Array.isArray(s.h) && s.h.length === 13) { const h = s.h.map(v => num(v)); e.tpose = { h: V(h[0], h[1], h[2]), q: new THREE.Quaternion(h[3], h[4], h[5], h[6]).normalize(), l: V(h[7], h[8], h[9]), r: V(h[10], h[11], h[12]) }; e.pose ||= e.tpose; } else e.pose = e.tpose = null; e.orbs = num(s.o, 0, 0, 7) | 0;
   if (Array.isArray(s.d) && G.dummy && !captain()) { const d = G.dummy, v = s.d.map(x => num(x)); d.own = false; d.tp.set(v[0], v[1], v[2]); d.tyaw = v[3]; d.hp = v[4]; if (d.dead && !v[5]) { d.prev = d.hp; d.pos.copy(d.tp); } d.dead = !!v[5]; d.stun = v[6] ? 1 : 0; }
 };
 net.onEvent = (id, e) => {
   if (G.mode !== 'game') return; const c = G.ents.get(id);
-  if (e.k === 'h' && e.h && typeof e.h === 'object') { const t = G.ents.get(e.to), h = e.h; if (t?.own) applyHit(t, { d: num(h.d, 0, 0, 100), k: h.k, s: num(h.s, 0, 0, 6), u: num(h.u, 0, 0, 3), y: h.y, m: String(h.m || '').slice(0, 20) }, id); }
+  if (e.k === 'h' && e.h && typeof e.h === 'object') { const t = G.ents.get(e.to), h = e.h; if (t?.own) applyHit(t, { d: num(h.d, 0, 0, 100), k: h.k, s: num(h.s, 0, 0, 6), u: num(h.u, 0, 0, 3), nk: h.nk ? 1 : 0, y: h.y, m: String(h.m || '').slice(0, 20) }, id); }
   else if (e.k === 'c' && c) remoteCast(c, e); else if (e.k === 'b') smash(vec(e.p), num(e.r, 1, 0, 12)); else if (e.k === 'x') { const t = G.ents.get(e.id); if (t && !t.own && performance.now() - (t.koAt || -9e9) > 1500) died({ id: t.id, by: e.by, m: e.m }); }
+  else if (e.k === 'cg' && c) chargeFx(c); else if (e.k === 'wc' && c) c.warN = num(e.n, 0, 0, 300); else if ((e.k === 'war' || e.k === 'wr') && Array.isArray(e.ids)) { const ids = e.ids.slice(0, 4).map(String).filter(q => G.ents.has(q)); e.k === 'war' ? startWar(ids, String(e.j)) : endWar(String(e.id), ids); }
   else if (e.k === 'lg') { for (const f of G.orbs) if (f.by === id && !f.linger) f.hold(vec(e.p)); } else if (e.k === 'sg' && c) { const at = vec(e.p); for (const f of G.orbs) if (f.linger && f.o.pos.distanceTo(at) < 2) f.gone = true; sing(c, at, false); }
   else if (e.k === 'fx') { const p = vec(e.p); if (e.n === 'pu') { ring(p, UP, 0xffffff, .1, .8, .18); burst(p, 0xfff1c4, 8, 5, .25, .25); sfx('punch', p); } else blast(p, 0xff6a1f, num(e.r, 1, .1, 3)); } else if (e.k === 'w' && Array.isArray(e.l)) applyBroken(e.l.slice(0, 600).filter(Number.isInteger));
 };
@@ -97,20 +98,21 @@ $('paused').onclick = () => { unlock(); lockMouse(); $('paused').hidden = true; 
 addEventListener('contextmenu', e => { if (e.target === renderer.domElement) e.preventDefault(); });
 addEventListener('keydown', e => {
   if (typing() || e.metaKey || e.ctrlKey) return; keys[e.code] = true; if (e.repeat || G.vr) return; unlock();
-  if (G.mode === 'game') { if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(e.code)) e.preventDefault(); const i = ['Digit1', 'Digit2', 'Digit3', 'Digit4'].indexOf(e.code); if (i >= 0) press4(i); if (e.code === 'KeyG') { if (!awaken(G.me) && !G.me.awake) { toast(G.me.aw < 100 ? 'Awakening bar is not full yet' : 'Not right now', 1.2); sfx('no'); } } if (e.code === 'KeyM') leave(); if (e.code === 'ShiftLeft' || e.code === 'KeyQ') dash(); }
+  if (G.mode === 'game') { if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(e.code)) e.preventDefault(); const i = ['Digit1', 'Digit2', 'Digit3', 'Digit4'].indexOf(e.code); if (i >= 0) press4(i); if (e.code === 'Space') mash(); if (e.code === 'KeyG') { if (!awaken(G.me) && !G.me.awake) { toast(G.me.aw < 100 ? 'Awakening bar is not full yet' : 'Not right now', 1.2); sfx('no'); } } if (e.code === 'KeyM') leave(); if (e.code === 'ShiftLeft' || e.code === 'KeyQ') dash(); }
 });
 addEventListener('keyup', e => { keys[e.code] = false; const i = ['Digit1', 'Digit2', 'Digit3', 'Digit4'].indexOf(e.code); if (i >= 0 && hold?.from === null) letGo(i); }); addEventListener('blur', () => { for (const k in keys) keys[k] = false; endHold(); });
 /* Hold to charge, let go to fire. from: 0 left hand, 1 right hand, null for the keyboard. */
 let hold = null;
 function press4(slot, from = null) {
   const m = G.me; if (hold) return; const mv = moveOf(m, slot); if (!HOLD.has(mv.id)) { cast(m, slot, from === null ? deskAim() : handAim(from), { hand: from ?? 1 }); return; }
-  if (refuse(m, slot)) return; const hand = from ?? (slot === 0 ? 0 : 1); hold = { slot, from, hand, id: mv.id, t: 0, orb: new Orb(slot === 0 ? 0x2f8cff : 0xff3048, .01) }; sfx('ready', m.pos, .6); G.holding = slot;
+  if (refuse(m, slot)) return; const hand = from ?? (slot === 0 ? 0 : 1); if (mv.id === 'flamearrow') { hold = { slot, from, hand, id: mv.id, t: 0, orb: new HeldArrow() }; m.rooted = true; sfx('flame', m.pos, .5); G.holding = slot; return; } hold = { slot, from, hand, id: mv.id, t: 0, orb: new Orb(slot === 0 ? 0x2f8cff : 0xff3048, .01) }; sfx('ready', m.pos, .6); G.holding = slot;
 }
 function letGo(slot) { if (!hold || hold.slot !== slot) return; const h = hold; endHold(); cast(G.me, slot, h.from === null ? deskAim() : handAim(h.from), {}); }
-function endHold() { if (!hold) return; hold.orb.dispose(); hold = null; G.holding = -1; if (G.me && !G.me.lock) G.me.anim = ''; }
+function endHold() { if (!hold) return; hold.orb.dispose(); hold = null; G.holding = -1; if (G.me) G.me.rooted = false; if (G.me && !G.me.lock) G.me.anim = ''; }
 function runHold(dt) {
   if (!hold) return; const m = G.me; if (!m || !canAct(m) || m.block || moveOf(m, hold.slot).id !== hold.id) { endHold(); return; }
-  hold.t += dt; const n = hold.hand ? 'castR' : 'castL'; if (m.anim !== n) anim(m, n, 1); m.animT = 0; const r = hold.id === 'push' ? .1 + Math.min(1, hold.t * 1.4) * .07 : .08 + Math.min(1, hold.t * 1.4) * .05;
+  hold.t += dt; if (hold.id === 'flamearrow') { if (m.anim !== 'draw') anim(m, 'draw', 1); m.animT = 0; const d = hold.from === null ? deskAim().d : VH[hold.from].dir, p = hold.from === null ? handPos(m, 0) : VH[hold.from].pos.clone(); hold.orb.at(p.addScaledVector(d, .12).setY(p.y + .05), d); return; }
+  const n = hold.hand ? 'castR' : 'castL'; if (m.anim !== n) anim(m, n, 1); m.animT = 0; const r = hold.id === 'push' ? .1 + Math.min(1, hold.t * 1.4) * .07 : .08 + Math.min(1, hold.t * 1.4) * .05;
   const p = handPos(m, hold.hand), d = hold.from === null ? camDir() : VH[hold.hand].dir; hold.orb.set(undefined, r).at(p.addScaledVector(d, r + .07)); hold.orb.tick(dt); if (Math.random() < .5) { const q = V(rand(-1, 1), rand(-1, 1), rand(-1, 1)).normalize().multiplyScalar(.4); spark(hold.orb.pos.clone().add(q), q.multiplyScalar(-2.4), hold.orb.color, .06, .3); } if (hold.from !== null && Math.random() < .2) G.pulse(hold.hand, .15, 20);
 }
 function dash() { const m = G.me; if (!free(m) || m.dcd > 0 || m.en < 8) return; m.en -= 8; m.dcd = 1; const w = wish(); const d = w.lengthSq() > .01 ? w.normalize() : fwd(m.yaw); m.fling = { v: d.multiplyScalar(19), t: .2 }; sfx('whoosh', m.pos, .6); burst(m.pos.clone().setY(m.pos.y + .3), 0xffe0b8, 10, 3, .3, .3); }
@@ -161,7 +163,7 @@ function vrInput(dt) {
   const hands = VH.map((h, i) => h.joints && !used[i] ? read(n => h.joints[n], i) : null), headW = rig.localToWorld(headL.p.clone()), hf = V(0, 0, -1).applyQuaternion(headL.q).applyQuaternion(rig.quaternion);
   if (G.handsOn) { const g = gestures(dt, hands, { p: headW, f: hf, base: rig.position }); out.block = !!g.block; if (g.move) out.move.copy(g.move).multiplyScalar(.8); out.jump = !!g.jump && !(vrInput.j > 0); vrInput.j = g.jump ? .6 : (vrInput.j || 0) - dt; return out; }
   VH.forEach((h, i) => { const gp = src[i]?.gamepad; if (!gp || !h.ok) return; const b = k => (gp.buttons[k]?.value || 0) > .55, ax = gp.axes[2] ?? 0, ay = gp.axes[3] ?? 0;
-    const tr = edge(h, 0, b(0)), sq = edge(h, 1, b(1)); if (hold?.from === i && !h.down[hold.slot % 2]) letGo(hold.slot); if (tr && !used[i]) press4(i * 2, i); if (sq) press4(i * 2 + 1, i);
+    const tr = edge(h, 0, b(0)), sq = edge(h, 1, b(1)); if (m.war) { if (tr && i === 1) mash(); return; } if (hold?.from === i && !h.down[hold.slot % 2]) letGo(hold.slot); if (tr && !used[i]) press4(i * 2, i); if (sq) press4(i * 2 + 1, i);
     if (i === 0) { const yaw = rigYaw + headL.yaw, L = Math.hypot(ax, ay); if (L > .15) out.move.copy(fwd(yaw).multiplyScalar(-ay)).add(V(Math.cos(yaw), 0, -Math.sin(yaw)).multiplyScalar(ax)); if (b(4)) out.block = true; if (edge(h, 5, b(5))) leave(); if (edge(h, 3, b(3))) dashVR(out.move); }
     else { if (Math.abs(ax) > .7 && !turned) { turned = true; rigYaw -= Math.sign(ax) * Math.PI / 4; } else if (Math.abs(ax) < .4) turned = false; if (edge(h, 4, b(4))) out.jump = true; if (edge(h, 5, b(5))) { if (!awaken(m) && !m.awake) { toast('Awakening bar is not full yet', 1.2); sfx('no'); } } }
     if (G.me && hold?.hand !== i && h.vel.length() > 2) vrPunch(m, h.pos.clone().addScaledVector(h.vel.clone().normalize(), .05), h.vel, i); });
@@ -171,7 +173,7 @@ const dashVR = w => { const m = G.me; if (!free(m) || m.dcd > 0 || m.en < 8) ret
 
 /* ================= movement ================= */
 function physics(e, dt, w, jump, speed) {
-  for (const k of ['lock', 'safe', 'stun', 'fl', 'pcd', 'dcd', 'fast', 'slow']) e[k] = Math.max(0, (e[k] || 0) - dt); for (let i = 0; i < 4; i++) e.cd[i] = Math.max(0, e.cd[i] - dt); e.hcd[0] -= dt; e.hcd[1] -= dt; e.held = !!e.grab;
+  for (const k of ['counter', 'lock', 'safe', 'stun', 'fl', 'pcd', 'dcd', 'fast', 'slow']) e[k] = Math.max(0, (e[k] || 0) - dt); for (let i = 0; i < 4; i++) e.cd[i] = Math.max(0, e.cd[i] - dt); e.hcd[0] -= dt; e.hcd[1] -= dt; e.held = !!e.grab;
   if (e.path) { const p = e.path; p.t += dt; const k = Math.min(1, p.t / p.d); e.pos.lerpVectors(p.a, p.b, k); e.pos.y = lerp(p.a.y, p.b.y, k) + 4 * p.h * k * (1 - k); e.vel.set(0, 0, 0); e.ground = false; if (k >= 1) { e.path = null; e.ground = true; } return; }
   if (e.grab) { const g = e.grab, b = G.ents.get(g.by); g.t -= dt; if (!b || b.dead || g.t <= 0) e.grab = null; else { const to = b.pos.clone().addScaledVector(fwd(b.yaw), 1.45); to.y += g.up || .12; e.pos.lerp(to, damp(26, dt)); e.vel.set(0, 0, 0); e.ground = false; e.yaw = b.yaw + Math.PI; return; } }
   if (e.suck) {                                            // carried around inside a Pull Max sphere
@@ -180,6 +182,7 @@ function physics(e, dt, w, jump, speed) {
     else { const to = f.o.pos.clone(); to.y = Math.max(0, to.y - 1); e.vel.copy(to.sub(e.pos)).multiplyScalar(17).clampLength(0, 32); e.fling = null; e.ground = false; e.held = true; moveBody(e.pos, e.vel, dt); return; }
   }
   const move = V(); if (!e.dead && !(e.stun > 0) && !(e.fl > 0)) move.copy(w); let sp = speed * (e.fast > 0 ? 1.6 : 1) * (e.slow > 0 ? .5 : 1) * (e.block ? .4 : 1) * (e.lock > 0 && !e.auto ? .35 : 1);
+  if (e.rooted || e.war) { move.set(0, 0, 0); jump = false; }
   if (e.auto && !e.dead && !(e.stun > 0)) { e.auto.t -= dt; if (e.auto.t <= 0) e.auto = null; else { move.copy(fwd(e.yaw)); sp = e.auto.sp; } }
   if (e.stick) { const t = G.ents.get(e.stick.id); e.stick.t -= dt; if (!t || t.dead || e.stick.t <= 0) e.stick = null; else { const v = t.pos.clone().sub(e.pos).setY(0), d = v.length(); if (!G.vr && d > .3) look.yaw += Math.atan2(Math.sin(Math.atan2(-v.x, -v.z) - look.yaw), Math.cos(Math.atan2(-v.x, -v.z) - look.yaw)) * damp(12, dt); if (d > 1.35) { move.copy(v.normalize()); sp = Math.min(15, (d - 1.2) * 14); } else move.set(0, 0, 0); } }
   if (e.fling) { e.fling.t -= dt; e.vel.x = e.fling.v.x; e.vel.z = e.fling.v.z; if (e.fling.v.y) e.vel.y = e.fling.v.y; if (e.fling.t <= 0) { e.fling = null; e.vel.multiplyScalar(.25); } }
@@ -189,11 +192,12 @@ function physics(e, dt, w, jump, speed) {
 }
 function vitals(e, dt) {
   if (e.dead) return; e.en = Math.min(100, e.en + (e.block ? -7 : 11) * dt); if (G.time - e.hurt > 6) e.hp = Math.min(100, e.hp + 3 * dt); if (e.en <= 0) { e.en = 0; e.block = false; }
-  if (e.awake) { e.awT -= dt; e.aw = Math.max(0, e.awT / 40 * 100); if (e.char === 'jackpot') e.hp = Math.min(100, e.hp + 2.5 * dt); if (e.awT <= 0) { e.awake = false; e.aw = 0; e.cd = [1, 1, 1, 1]; toast('Awakening over', 1.5); resetHands(); } } else e.aw = Math.min(100, e.aw + .5 * dt);
+  if (e.awake) { if (!e.war && !e.charge) e.awT -= dt; e.aw = Math.max(0, e.awT / 40 * 100); if (e.char === 'jackpot') e.hp = Math.min(100, e.hp + 2.5 * dt); if (e.awT <= 0) { e.awake = false; e.aw = 0; e.cd = [1, 1, 1, 1]; toast('Awakening over', 1.5); resetHands(); } } else e.aw = Math.min(100, e.aw + .5 * dt);
 }
+// The dummy turns slowly, so you can get behind it.
 function runDummy(d, dt) {
   if (d.dead) { d.deadT += dt; d.vel.multiplyScalar(.9); if (d.deadT > 2.5) { d.dead = false; d.hp = d.prev = 100; d.pos.set(0, 0, 0); d.vel.set(0, 0, 0); d.fl = d.stun = 0; d.grab = d.suck = null; ring(V(0, .1, 0), UP, 0xffd23f, .3, 2.5, .5); } return; }
-  const calm = G.time - d.hurt > 4, home = V(-d.pos.x, 0, -d.pos.z), w = V(); if (calm && home.length() > .3) w.copy(home).normalize(); if (calm) d.hp = Math.min(100, d.hp + 10 * dt); let n = null, bd = 99; for (const e of G.ents.values()) if (!e.isDummy && !e.dead) { const q = e.pos.distanceTo(d.pos); if (q < bd) { bd = q; n = e; } } if (!d.grab) { const a = w.lengthSq() ? Math.atan2(-w.x, -w.z) : n ? Math.atan2(d.pos.x - n.pos.x, d.pos.z - n.pos.z) : d.yaw; d.yaw += Math.atan2(Math.sin(a - d.yaw), Math.cos(a - d.yaw)) * damp(5, dt); } physics(d, dt, w, false, 3);
+  const calm = G.time - d.hurt > 4, home = V(-d.pos.x, 0, -d.pos.z), w = V(); if (calm && home.length() > .3) w.copy(home).normalize(); if (calm) d.hp = Math.min(100, d.hp + 10 * dt); let n = null, bd = 99; for (const e of G.ents.values()) if (!e.isDummy && !e.dead) { const q = e.pos.distanceTo(d.pos); if (q < bd) { bd = q; n = e; } } if (!d.grab) { const a = w.lengthSq() ? Math.atan2(-w.x, -w.z) : n ? Math.atan2(d.pos.x - n.pos.x, d.pos.z - n.pos.z) : d.yaw; if (!(d.fl > 0) && G.time - d.hurt > .8) d.yaw += clamp(Math.atan2(Math.sin(a - d.yaw), Math.cos(a - d.yaw)), -1.3 * dt, 1.3 * dt); } physics(d, dt, w, false, 3);
 }
 
 /* ================= main loop ================= */
@@ -206,8 +210,8 @@ function step(now, frame) {
   if (vr) { rig.rotation.set(0, rigYaw, 0); if (!me) { if (hubAlign) { hubAlign = false; rigYaw = -headL.yaw; rig.rotation.y = rigYaw; hubOff.set(headL.p.x, 0, headL.p.z).applyAxisAngle(UP, rigYaw); } rig.position.copy(HUB).sub(hubOff); } vrHands(frame, dt); inp = vrInput(dt); }
   else if (G.mode === 'game' && me) { inp.move = wish(); inp.jump = !!keys.Space; inp.block = !!keys.KeyF; if (clicked) { clicked = false; const h = pickBoard([swapB], camPos(), camDir(), 13); if (h?.id && me.pos.distanceTo(h.p) < 7) press(h.id); else punch(me); } }
   if (G.mode === 'game' && G.me) {
-    const m = G.me; if (vr) { m.yaw = rigYaw + headL.yaw; const q = headL.p.clone().sub(lastHead).setY(0).applyAxisAngle(UP, rigYaw); if (q.length() < .5 && !m.grab && !m.path) moveBody(m.pos, V(q.x, 0, q.z).divideScalar(dt), dt); lastHead.copy(headL.p); } else if (!m.grab) m.yaw = look.yaw; m.pitch = vr ? 0 : look.pitch;
-    m.block = inp.block && canAct(m) && !(m.lock > 0) && m.en > 1; physics(m, dt, inp.move, inp.jump, 6.8); if (!vr && m.grab) look.yaw += Math.atan2(Math.sin(m.yaw - look.yaw), Math.cos(m.yaw - look.yaw)) * damp(6, dt); vitals(m, dt);
+    const m = G.me; if (vr) { m.yaw = rigYaw + headL.yaw; const q = headL.p.clone().sub(lastHead).setY(0).applyAxisAngle(UP, rigYaw); if (q.length() < .5 && !m.grab && !m.path) moveBody(m.pos, V(q.x, 0, q.z).divideScalar(dt), dt); lastHead.copy(headL.p); } else { if (m.track) { const e = G.ents.get(m.track.id), k = damp(14, dt); m.track.t -= dt; if (!e || m.track.t <= 0) { m.track = null; look.pitch = Math.min(look.pitch, .1); } else { const v = mid(e).sub(m.pos).add(V(0, -EYE, 0)), H = Math.hypot(v.x, v.z); if (H > .4) look.yaw += Math.atan2(Math.sin(Math.atan2(-v.x, -v.z) - look.yaw), Math.cos(Math.atan2(-v.x, -v.z) - look.yaw)) * k; look.pitch = lerp(look.pitch, clamp(Math.atan2(v.y, H), -.9, 1), k); } } if (!m.grab) m.yaw = look.yaw; } m.pitch = vr ? 0 : look.pitch;
+    m.block = inp.block && canAct(m) && !(m.lock > 0) && m.en > 1; physics(m, dt, inp.move, inp.jump, 6.8); tickChamber(m, dt); if (!vr && m.grab) look.yaw += Math.atan2(Math.sin(m.yaw - look.yaw), Math.cos(m.yaw - look.yaw)) * damp(6, dt); vitals(m, dt);
     if (m.awake && !m.wasA) awakenFx(m); m.wasA = m.awake; if (m.dead) { m.deadT += dt; if (m.deadT > 3.2) spawn(m); }
     if (G.dummy) { if (captain() || G.lobby < 0) G.dummy.own = true; if (G.dummy.own) runDummy(G.dummy, dt); }
     if (vr) { rig.rotation.set(0, rigYaw, 0); rig.position.copy(m.pos).sub(V(headL.p.x, 0, headL.p.z).applyAxisAngle(UP, rigYaw)); if (m.dead) rig.position.y -= .9; vrHands(frame, 0); const inv = p => p.clone().sub(m.pos).applyAxisAngle(UP, -m.yaw); m.pose = { h: V(0, headL.p.y, 0), q: new THREE.Quaternion().setFromAxisAngle(UP, -headL.yaw).multiply(headL.q), l: inv(G.vrHand(0)), r: inv(G.vrHand(1)) }; }
@@ -221,7 +225,7 @@ function step(now, frame) {
     if ((sendT += dt) > .07) { sendT = 0; net.flush(pack(m)); }
   } else if (vr) lastHead.copy(headL.p);
   if (G.mode === 'hub') { pickB.tick(dt); lobB.tick?.(dt); } else if (G.me && G.me.pos.distanceTo(swapB.root.position) < 16) swapB.tick(dt);
-  G.again = G.mode === 'game' && G.me && again(G.me) ? 0 : -1; runHold(dt); G.cam = camera.position; G.camQ = camera.quaternion; updateWorld(dt); updateFx(dt); G.shake = Math.max(0, G.shake - dt * 1.6);
+  G.again = G.mode === 'game' && G.me && again(G.me) ? CHARS[G.me.char].base.findIndex(q => q.id === 'double') : -1; runHold(dt); G.cam = camera.position; G.camQ = camera.quaternion; updateWorld(dt); updateFx(dt); G.shake = Math.max(0, G.shake - dt * 1.6);
   if (!vr && !G.vr) {
     const c = camera; if (G.mode === 'hub' || !G.me) { const wide = innerWidth / innerHeight > 1.25, half = Math.tan(25 * Math.PI / 180) * c.aspect; if (c.fov !== 50) { c.fov = 50; c.updateProjectionMatrix(); } $('flip').hidden = wide; const px = wide ? .02 : view ? 2.32 : -1.6, need = wide ? 3.95 / half : (view ? 1.6 : 2.1) / half, z = -3.3 + Math.max(3.75, need); const mx = wide ? (mouse.x / innerWidth - .5) * .25 : 0; c.position.lerp(V(px + mx, 1.72, z).add(HUB), c.userData.hub ? damp(8, dt) : 1); c.userData.hub = true; c.lookAt(HUB.x + px + mx * .4, HUB.y + 1.62, HUB.z - 3.4); hover(hubRay()); renderer.domElement.style.cursor = hubRay()?.id ? 'pointer' : 'default'; }
     else { c.userData.hub = false; if (c.fov !== 74) { c.fov = 74; c.updateProjectionMatrix(); } renderer.domElement.style.cursor = 'none'; if (keys.KeyE) look.yaw -= 2.2 * dt; const m = G.me, q = new THREE.Quaternion().setFromEuler(new THREE.Euler(look.pitch, look.yaw, 0, 'YXZ')), sp = m.ground ? Math.min(1, Math.hypot(m.vel.x, m.vel.z) / 7) : 0; bob += dt * 10.5 * sp; eyeY = lerp(eyeY, m.dead ? .45 : EYE, damp(8, dt)); shake.set(rand(-1, 1), rand(-1, 1), rand(-1, 1)).multiplyScalar(G.shake * .09); c.position.copy(m.pos).add(V(0, eyeY + Math.abs(Math.sin(bob)) * .035 * sp, 0)).add(shake); c.quaternion.copy(q); hover(pickBoard([swapB], camPos(), camDir(), 13)); }

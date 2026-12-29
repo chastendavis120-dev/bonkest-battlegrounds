@@ -1,7 +1,7 @@
-import { V, G, clamp, toast } from './util.js';
-import { Orb, BLUE, RED, PURPLE, burst, inward } from './fx.js';
+import { V, UP, G, clamp, toast } from './util.js';
+import { Orb, BLUE, RED, PURPLE, burst, inward, ring } from './fx.js';
 import { CHARS } from './chars.js';
-import { cast, awaken, moveOf, reason, gap, vrPunch, canAct } from './moves.js';
+import { cast, awaken, moveOf, reason, refuse, gap, vrPunch, canAct, again, secondPunch, slam, letGoOf, mash, HeldArrow, anim } from './moves.js';
 import { sfx } from './audio.js';
 
 /* Hand signs. Quest reports 25 joints for each hand; everything below is
@@ -17,19 +17,23 @@ export function read(J, side) {          // J(name) -> world position of a joint
     w, palm, n, knuckle: prox[1], dir: prox[1].clone().sub(w).normalize(), pointDir: tips[0].clone().sub(prox[0]).normalize(), side: prox[0].clone().sub(prox[3]).normalize(),
     fist: curled >= 3 && st[0] < .78, open: st.every(s => s > .84) && ti > .045, ok: ti < .028 && st[1] > .78 && st[2] > .76 && tm > .035,
     two: st[0] > .86 && st[1] > .86 && st[2] < .76 && st[3] < .8, ring: tr < .027 && tr < tp && tm > .028 && ti > .035 && st[0] > .7 && st[1] > .65,
+    ti, fold: Math.min(...[J('ring-finger-phalanx-intermediate'), J('ring-finger-phalanx-distal'), prox[2], prox[1]].map(p => th.distanceTo(p))),            // small = thumb folded across the palm
+    o: Math.max(...tips.map(p => th.distanceTo(p))) < .046 && Math.min(...tips.map(p => p.distanceTo(palm))) > .052, th,
     tip: tips[0], thumb: Math.min(...[prox[0], prox[1], J('index-finger-phalanx-intermediate'), J('middle-finger-phalanx-intermediate')].map(p => th.distanceTo(p))),   // small = thumb is down
     snap: tm < .027 && ti > .032 && st[0] > .7 && st[2] > .66, point: st[0] > .86 && st[1] < .76 && st[2] < .76 && st[3] < .8, pinch: ti < .02,
   };
 }
 
 const TURN = 1;            // how far to turn your hand for Pull Max, in radians (1 is about 57 degrees)
-const H = [0, 1].map(() => ({ s: 0, t: 0, hold: 0, orb: null, ref: 0, aim: null, was: null, last: V(), v: V(), snapT: 0, ringT: 0, run: 0, up: 0, gun: 0, dir: null }));
+const H = [0, 1].map(() => ({ s: 0, t: 0, hold: 0, orb: null, ref: 0, aim: null, was: null, last: V(), v: V(), snapT: 0, ringT: 0, run: 0, up: 0, gun: 0, dir: null, tu: 0, sl: 0, slT: 0, rest: 0, sw: true, mash: false, openT: 0 }));
 let both = { awake: 0, palms: 0, spin: 0, spinQ: null, purple: 0, purpleS: 0 };
 const drop = h => { h.s = 0; h.t = 0; h.up = h.gun = 0; h.dir = null; if (h.orb) { h.orb.dispose(); h.orb = null; } };
-export function resetHands() { H.forEach(drop); both = { awake: 0, palms: 0, spin: 0, spinQ: null, purple: 0, purpleS: 0 }; }
+let arm = null, held = null, arrow = null, circ = 0, plus = 0, clapT = 0;       // The Bessal: armed punch, grabbed person, flame arrow, chamber circle, counter
+const endArrow = () => { arrow?.vis?.dispose(); arrow = null; G.drawing = false; if (G.me) { G.me.rooted = false; if (G.me.anim === 'draw') G.me.anim = ''; } };
+export function resetHands() { H.forEach(drop); H.forEach(q => { q.tu = q.sl = q.slT = 0; }); arm = held = null; circ = plus = clapT = 0; if (arrow) endArrow(); both = { awake: 0, palms: 0, spin: 0, spinQ: null, purple: 0, purpleS: 0 }; }
 export const orbState = () => (H[0].orb ? 1 : 0) | (H[1].orb ? 2 : 0) | (both.purple ? 4 : 0);
 // progress for the HUD: which slot is being signed and how far along (0..1)
-export const progress = i => { const me = G.me; if (!me) return 0; const s = j => H[j].s / 4; if (i === 0) return both.purple ? 0 : s(0); if (i === 1) return both.purple ? 0 : s(1); if (i === 2) return me.awake ? (both.purple ? .6 + both.purpleS * .2 : Math.min(s(0), s(1))) : clamp(Math.max(H[0].ringT, H[1].ringT) / .16, 0, 1); return me.awake ? clamp(both.palms / .5, 0, 1) : clamp(Math.max(H[0].snapT, H[1].snapT) / .16, 0, 1); };
+export const progress = i => { const me = G.me; if (!me) return 0; if (me.char === 'bessal') return bessalProgress(i, me); const s = j => H[j].s / 4; if (i === 0) return both.purple ? 0 : s(0); if (i === 1) return both.purple ? 0 : s(1); if (i === 2) return me.awake ? (both.purple ? .6 + both.purpleS * .2 : Math.min(s(0), s(1))) : clamp(Math.max(H[0].ringT, H[1].ringT) / .16, 0, 1); return me.awake ? clamp(both.palms / .5, 0, 1) : clamp(Math.max(H[0].snapT, H[1].snapT) / .16, 0, 1); };
 const colors = c => c === 'bonkest' ? [BLUE, RED] : [CHARS[c].color, CHARS[c].accent];
 
 // hands: [left,right] from read(), or null when not tracked. head: {p,f} position and forward.
@@ -38,8 +42,15 @@ export function gestures(dt, hands, head) {
   const flat = head.f.clone().setY(0).normalize(), rightV = V(-flat.z, 0, flat.x), bonk = me.char === 'bonkest', C = colors(me.char);
   hands.forEach((h, i) => { const q = H[i]; if (!h) { q.v.set(0, 0, 0); q.fresh = true; return; } const now = h.palm.clone().sub(head.base); if (!q.fresh) q.v.lerp(now.clone().sub(q.last).divideScalar(Math.max(dt, .005)), .6); q.fresh = false; q.last.copy(now); });
 
+  // chamber war: every time a hand closes counts
+  if (me.war) { hands.forEach((h, i) => { const q = H[i]; if (!h) return; if (h.fist && q.mash) { q.mash = false; mash(); } else if (!h.fist) q.mash = true; }); return {}; }
+  const bes = me.char === 'bessal';
+  // The Bessal's counter: two fists making a plus, one arm upright and the other sideways
+  if (bes && !me.awake && l && r && canAct(me) && l.fist && r.fist && l.palm.distanceTo(r.palm) < .19) { const a = Math.abs(l.dir.y), b = Math.abs(r.dir.y); if (a > .7 && b < .5 || b > .7 && a < .5) { plus += dt; if (plus > .13) { plus = -1.2; shock(l.palm); cast(me, 3, aimFrom(r, head), { vr: true }); } return out; } }
+  plus = plus < 0 ? Math.min(0, plus + dt) : 0;
+
   // block: forearms crossed in front of you
-  if (l && r) { const cross = l.w.clone().sub(r.w).dot(rightV); out.block = cross > .04 && l.w.distanceTo(r.w) < .34 && l.w.y > head.p.y - .6 && l.w.clone().sub(head.p).dot(flat) > .08 && r.w.clone().sub(head.p).dot(flat) > .08; }
+  if (l && r && !arrow) { const cross = l.w.clone().sub(r.w).dot(rightV); out.block = cross > .04 && l.w.distanceTo(r.w) < .34 && l.w.y > head.p.y - .6 && l.w.clone().sub(head.p).dot(flat) > .08 && r.w.clone().sub(head.p).dot(flat) > .08; }
   if (!canAct(me)) { resetHands(); return { block: false }; }
   if (out.block) { H.forEach(q => { if (q.s < 3) drop(q); }); return out; }
 
@@ -47,8 +58,10 @@ export function gestures(dt, hands, head) {
   if (l && r && !me.awake && r.fist && !l.fist && Math.min(l.palm.distanceTo(r.knuckle), l.knuckle.distanceTo(r.knuckle)) < .085) { both.awake += dt; if (both.awake > .3) { both.awake = -2; H.forEach(drop); if (!awaken(me)) { toast(me.aw < 100 ? 'Awakening bar is not full yet' : 'Not right now', 1.2); sfx('no'); } } return out; } else both.awake = both.awake < 0 ? Math.min(0, both.awake + dt) : 0;
 
   // run: index and middle finger up, the other two down, with either hand. You run where you look.
-  hands.forEach((h, i) => { const q = H[i]; q.run = h && h.two && q.s === 0 ? Math.min(.5, (q.run || 0) + dt) : 0; }); const running = H.some(q => q.run > .12); if (running) out.move = flat.clone().multiplyScalar(1.15);
+  hands.forEach((h, i) => { const q = H[i]; q.rest = Math.max(0, q.rest - dt); q.run = h && h.two && q.s === 0 && !(bes && me.awake && (h.thumb > .078 || q.sl || q.rest > 0)) ? Math.min(.5, (q.run || 0) + dt) : 0; }); const running = H.some(q => q.run > .12); if (running) out.move = flat.clone().multiplyScalar(1.15);
   if (l && l.point && H[0].s === 0 && l.pointDir.y > .8) out.jump = true;      // point up to jump
+
+  if (bes) { bessal(dt, hands, head); return out; }
 
   // purple: once combined it sits on the right hand until you close and open it
   if (both.purple) {
@@ -117,3 +130,47 @@ export function gestures(dt, hands, head) {
 // aim along the line from your shoulders through your hand
 export function aimFrom(h, head, o) { const p = o ? o.clone() : h.palm.clone(); return { o: p, d: p.clone().sub(head.p.clone().add(V(0, -.2, 0))).normalize() }; }
 export const _H = H;
+
+
+/* ================= The Bessal's signs ================= */
+const shock = p => { ring(p, UP, RED, .04, .55, .35); ring(p, V(0, 0, 1), 0xffffff, .03, .3, .25); burst(p, RED, 14, 2.4, .06, .35); sfx('ready'); G.pulse?.(0, .5, 60); G.pulse?.(1, .5, 60); };
+function bessalProgress(i, me) { const tu = Math.max(H[0].tu, H[1].tu) > 0 ? .5 : 0, A = id => arm?.id === id ? 1 : 0; return me.awake ? [Math.max(H[0].sl, H[1].sl) > 0 ? .6 : 0, arrow ? (arrow.on ? 1 : .5) : 0, A('rushdown') || tu, clamp(circ / .35, 0, 1)][i] : [A('devil') || tu, A('double'), held ? 1 : 0, clamp(plus / .13, 0, 1)][i]; }
+function bessal(dt, hands, head) {
+  const me = G.me, [l, r] = hands, aw = me.awake, flat = head.f.clone().setY(0).normalize(), slot = id => ['devil', 'double', 'bslam', 'counter', 'slices', 'flamearrow', 'rushdown', 'chamber'].indexOf(id) % 4;
+  const ready = (h, id) => { if (!refuse(me, slot(id))) { arm = { id, t: 3 }; shock(h.palm); } };
+  if (arm && ((arm.t -= dt) <= 0 || aw !== (arm.id === 'rushdown'))) arm = null;
+  hands.forEach((h, i) => {
+    const q = H[i]; if (!h) return; const sp = q.v.length();
+    // a real punch: fast, and going forward. The hand has to slow down before the next one counts.
+    const swing = q.sw && sp > 1.9 && q.v.dot(flat) > 1; if (swing) q.sw = false; else if (sp < 1) q.sw = true;
+    if (held) { /* busy holding someone */ }
+    else if (swing && again(me)) { if (secondPunch(me, i)) me.hcd[i] = .35; }
+    else if (swing && arm) { const id = arm.id; arm = null; cast(me, slot(id), aimFrom(h, head), { vr: true, hand: i }); me.hcd[i] = .35; }
+    else if (!arrow && !arm && !again(me) && !q.run && sp > 1.9) vrPunch(me, h.knuckle, q.v, i);
+    // thumbs up, then a fist
+    if (h.fist && h.thumb > .07) q.tu = q.tu > 0 ? 1.4 : q.tu - dt < -.14 ? 1.4 : q.tu - dt; else if (q.tu > 0) { q.tu = Math.max(0, q.tu - dt); if (h.fist && h.thumb < .05) { q.tu = 0; ready(h, aw ? 'rushdown' : 'devil'); } } else q.tu = 0;
+    if (!aw) {
+      q.snapT = h.snap ? q.snapT + dt : 0; if (q.snapT > .14) { q.snapT = -1; ready(h, 'double'); }                                       // thumb to middle finger
+      if (!held && h.fist && q.was === 'open' && sp < 1.6) for (const e of G.ents.values()) if (e !== me && !e.dead && gap(h.palm, e) < .4) { if (cast(me, 2, aimFrom(h, head), { vr: true, near: e, hold: true })) held = { e, i, t: 0 }; break; }
+    } else {
+      // thumb, index and middle out, then the thumb drops
+      if (h.two && h.thumb > .078 && h.fold > (q.sl ? q.sl * .62 : .07)) { q.slT += dt; if (q.slT > .1) q.sl = Math.max(q.sl, h.fold); } else if (q.sl) { if (h.two && h.fold < Math.max(.045, q.sl * .62)) { q.sl = q.slT = 0; q.rest = .8; shock(h.tip); cast(me, 0, aimFrom(h, head), { vr: true }); } else if (!h.two) q.sl = q.slT = 0; } else q.slT = 0;
+    }
+    q.was = h.fist ? (q.was === 'fist' || q.was === 'closing' ? 'fist' : 'closing') : !h.snap ? 'open' : q.was;
+  });
+  if (held) {                                              // you have them: swing your hand down to slam
+    const h = hands[held.i], q = H[held.i]; held.t += dt; if (held.e.dead || !G.ents.has(held.e.id)) held = null; else if (held.t > .15 && q.v.y < -1.3) { slam(me, held.e); held = null; me.hcd[0] = me.hcd[1] = .8; } else if (held.t > 3.1 || (q.openT = h && h.open ? q.openT + dt : 0) > .3) { letGoOf(me, held.e); held = null; }
+  }
+  if (aw) {
+    // flame arrow: clap, left fist, pinch it with the right hand, let go
+    if (!arrow) { clapT = l && r && !l.fist && !r.fist && l.palm.distanceTo(r.palm) < .095 && l.n.dot(r.n) < -.4 ? clapT + dt : 0; if (clapT > .04) { clapT = -1; if (!refuse(me, 1)) { arrow = { on: false, t: 0, off: 0 }; shock(l.palm.clone().lerp(r.palm, .5)); } } }
+    else if (!arrow.on) { if ((arrow.t += dt) > 4) endArrow(); else if (l && r && l.fist && r.ti < .032 && Math.min(r.tip.distanceTo(l.palm), r.tip.distanceTo(l.knuckle), r.tip.distanceTo(l.w)) < .14) { arrow.on = true; arrow.vis = new HeldArrow(); me.rooted = true; G.drawing = true; sfx('flame'); G.pulse?.(1, .8, 90); } }
+    else {
+      if (l && r) { const pull = l.palm.clone().sub(r.tip), d = pull.length() > .13 ? pull.normalize() : aimFrom(l, head).d; arrow.d = arrow.d ? arrow.d.lerp(d, Math.min(1, dt * 12)).normalize() : d; arrow.o = l.palm.clone().addScaledVector(arrow.d, .1); arrow.lost = 0; } else if ((arrow.lost = (arrow.lost || 0) + dt) > 1) return endArrow();
+      anim(me, 'draw', 1); if (arrow.o) arrow.vis.at(arrow.o, arrow.d); arrow.off = r && r.ti > .045 ? arrow.off + dt : 0;
+      if (arrow.off > .03 && arrow.o) { const A = { o: arrow.o.clone().addScaledVector(arrow.d, .3), d: arrow.d.clone() }; endArrow(); cast(me, 1, A, { vr: true }); G.pulse?.(0, 1, 120); G.pulse?.(1, 1, 120); }
+    }
+    // slashing chamber: a circle with all your fingers, on one hand or with both together
+    const two = l && r && l.th.distanceTo(r.th) < .045 && l.tip.distanceTo(r.tip) < .045 && l.palm.distanceTo(r.palm) > .075; if (!arrow && (two || (l && l.o) || (r && r.o))) { circ += dt; if (circ > .35) { circ = -2; shock((two ? l.tip : r?.o ? r.tip : l.tip).clone()); cast(me, 3, aimFrom(r || l, head), { vr: true }); } } else circ = circ < 0 ? Math.min(0, circ + dt) : 0;
+  }
+}
