@@ -1,0 +1,227 @@
+import * as THREE from 'three';
+import { V, UP, G, clamp, rand, fwd, arr, vec, num, toast, lerp, seeded } from './util.js';
+import { CHARS, AWAKE_TIME } from './chars.js';
+import { net } from './net.js';
+import { smash, crater, rayWorld, solidAt } from './world.js';
+import { Orb, BLUE, RED, PURPLE, GOLD, LAVA, burst, spark, ring, slash, blast, flash, inward, puff, fxRoot, floatText } from './fx.js';
+import { sfx, song, BUILD } from './audio.js';
+
+/* ================= hits, health and awakening ================= */
+export const mid = e => e.pos.clone().setY(e.pos.y + 1.05);
+export const anim = (e, n, d = .35) => { e.anim = n; e.animT = 0; e.animD = d; };
+const others = c => [...G.ents.values()].filter(e => e !== c && !e.dead);
+const gain = (e, n) => { if (!e.awake && !e.dead) { const was = e.aw; e.aw = Math.min(100, e.aw + n); if (was < 100 && e.aw >= 100 && e === G.me) { toast('Awakening ready', 2.5); sfx('ready'); } } };
+
+export function boom(p, r, toward) {                       // break the map, for everyone
+  const n = smash(p, r, toward); if (n) { net.send({ k: 'b', p: arr(p), r }); sfx(n > 4 ? 'crumble' : 'crack', p); } return n;
+}
+// h: d damage, k knockback, s stun seconds, y special type, m move id
+export function hit(from, to, h) {
+  if (from === G.me && h.d) gain(from, h.d * .85);
+  if (to.own) applyHit(to, h, from.id); else net.send({ k: 'h', to: to.id, h });
+}
+export function applyHit(e, h, by) {
+  if (!e || e.dead || e.safe > 0) return;
+  const src = G.ents.get(by), special = h.y === 'grab' || h.y === 'stop' || h.y === 'rel';
+  if (e.block && !special) { h = { ...h, d: h.d * .2, k: h.k && h.k.map(x => x * .15), s: 0, y: h.y === 'pull' ? null : h.y }; e.en = Math.max(0, e.en - 6); sfx('block', e.pos); ring(mid(e), fwd(e.yaw), 0xffffff, .3, 1, .2); }
+  e.hp -= h.d || 0; gain(e, (h.d || 0) * .6); e.hurt = G.time; e.lastBy = by; if (h.s) e.fl = Math.max(e.fl, h.s);
+  if (h.y === 'pull' && src) { const to = src.pos.clone().addScaledVector(fwd(src.yaw), 1.7).setY(src.pos.y + .1); e.fling = { v: to.sub(e.pos).divideScalar(.42), t: .42 }; e.fling.v.y += 1.5; e.vel.set(0, 0, 0); }
+  else if (h.y === 'grab') e.grab = { by, t: h.s || 3.4, up: h.u || 0 };
+  else if (h.y === 'stop') { e.stun = Math.max(e.stun, h.s); if (e === G.me) sfx('stop'); }
+  else if (h.y === 'steal') e.en = Math.max(0, e.en - 25);
+  if (h.y === 'rel') e.grab = null;
+  if (h.k) { const k = vec(h.k); if (h.y === 'rel') e.vel.set(0, 0, 0); e.vel.multiplyScalar(.3).add(k); if (k.length() > 5) { e.fl = Math.max(e.fl, .35); e.ground = false; } }
+  if (e === G.me && h.d > 1) { G.shake = Math.max(G.shake, Math.min(.6, h.d * .02)); G.haptic?.(Math.min(1, .2 + h.d * .03), 70); }
+  if (e.hp <= 0) { e.hp = 0; const m = { k: 'x', id: e.id, by, m: h.m || '' }; net.send(m); died(m); }
+}
+export function died({ id, by, m }) {
+  const e = G.ents.get(id), k = G.ents.get(by); if (!e) return;
+  e.koAt = performance.now(); e.dead = true; e.deadT = 0; e.awake = false; e.grab = null; e.stun = 0; if (e.own) e.aw *= .5;
+  burst(mid(e), 0xffffff, 26, 7, .35, .6); ring(mid(e), UP, 0xffd23f, .4, 3, .5); sfx('ko', e.pos);
+  if (k && k !== e) { if (k === G.me) { k.kills++; if (m === 'pullmax') k.orbKill = true; gain(k, 20); toast('Knocked out ' + e.name, 1.6); } }
+  G.feed.push([(k && k !== e ? k.name + ' knocked out ' : 'Down goes ') + e.name, 5]);
+}
+export function awaken(e) {
+  if (e.awake || e.aw < 100 || !canAct(e)) return false;
+  e.block = false;
+  e.awake = true; e.awT = AWAKE_TIME; e.cd = [0, 0, 0, 0]; e.hp = Math.min(100, e.hp + 25); e.safe = Math.max(e.safe, 1); return true;
+}
+// everyone sees this when a player's awakening flag turns on
+export function awakenFx(e) { const c = CHARS[e.char]; anim(e, 'raise', 1); sfx('awake', e.pos); G.fx.push(timed(1, (t, dt, k) => { inward(mid(e), Math.random() < .5 ? c.color : c.accent, 2.6, 4); if (k >= .85 && !e.popped) { e.popped = 1; blast(mid(e), c.color, 3.2); ring(e.pos.clone().setY(e.pos.y + .1), UP, c.accent, .5, 7, .7); } }, () => { e.popped = 0; })); G.feed.push([e.name + ': ' + c.awkName + '!', 4]); }
+
+/* ================= targeting ================= */
+export function pickTarget(c, o, d, range, ang = .3) {
+  let best = null, bs = 1e9; for (const e of others(c)) { const v = mid(e).sub(o), l = v.length(); if (l > range) continue; const a = v.angleTo(d) - Math.atan2(.6, l); if (a > ang) continue; const s = Math.max(0, a) * 12 + l * .12; if (s < bs) { bs = s; best = e; } } return best;
+}
+export const front = (c, range, half = 1.1) => { const f = fwd(c.yaw); let best = null, bd = range; for (const e of others(c)) { const v = e.pos.clone().sub(c.pos); if (Math.abs(v.y) > 2.2) continue; v.y = 0; const d = v.length(); if (d < bd && (d < .7 || v.angleTo(f) < half)) { bd = d; best = e; } } return best; };
+// distance from a point to a body, treated as an upright capsule
+export const gap = (p, e) => { const y = clamp(p.y, e.pos.y + .35, e.pos.y + 1.5); return Math.hypot(p.x - e.pos.x, p.y - y, p.z - e.pos.z) - .36; };
+function area(c, p, r, dmg, kb, m, o = {}) { for (const e of others(c)) { const d = gap(p, e); if (d > r) continue; const k = mid(e).sub(p).setY(0).normalize().multiplyScalar(kb); k.y = o.up ?? kb * .45; hit(c, e, { d: dmg * (1 - .5 * clamp(d / r, 0, 1)), k: arr(k), s: o.s || .25, m }); } }
+function timed(d, up, end) { let t = 0; return { update(dt) { t += dt; const r = up(t, dt, Math.min(1, t / d)); return r !== false && t < d; }, end }; }
+const later = (d, f) => { let t = 0; G.fx.push({ update(dt) { t += dt; if (t >= d) { f(); return false; } } }); };
+const fx = (...a) => { const f = timed(...a); G.fx.push(f); return f; };
+export const canAct = e => !e.dead && !(e.stun > 0) && !e.grab;
+export const free = e => canAct(e) && !e.lock && !e.block;
+const lock = (c, t) => { c.lock = Math.max(c.lock || 0, t); };
+
+/* ================= projectiles ================= */
+const metal = new THREE.MeshLambertMaterial({ color: 0xdfe3ec, emissive: 0x3a4150 }), goldM = new THREE.MeshLambertMaterial({ color: 0xffc52e, emissive: 0x7a4b00 }), clayM = new THREE.MeshLambertMaterial({ color: 0xc9643f, emissive: 0x4a1a08 });
+const coinG = new THREE.CylinderGeometry(1, 1, .22, 16), shardG = new THREE.TetrahedronGeometry(1), ballG = new THREE.SphereGeometry(1, 18, 14), arcG = new THREE.TorusGeometry(1, .16, 6, 26, Math.PI * .9);
+function look(kind, color, r) {
+  if (kind === 'orb') { const o = new Orb(color, r); return { at: p => o.at(p), tick: dt => o.tick(dt), end: () => o.dispose(), o }; }
+  const g = new THREE.Group(); let m;
+  if (kind === 'coin') m = new THREE.Mesh(coinG, goldM); else if (kind === 'shard') m = new THREE.Mesh(shardG, clayM); else if (kind === 'ball') m = new THREE.Mesh(ballG, metal);
+  else if (kind === 'arc') { m = new THREE.Mesh(arcG, new THREE.MeshBasicMaterial({ color, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false })); m.rotation.set(Math.PI / 2, 0, .05 * Math.PI); }
+  g.add(m); g.scale.setScalar(r); fxRoot.add(g); const s = rand(6, 14);
+  return { at: (p, v) => { g.position.copy(p); if (kind === 'arc') g.rotation.y = Math.atan2(-v.x, -v.z); }, tick: dt => { if (kind !== 'arc') { m.rotation.x += dt * s; m.rotation.z += dt * s * .7; } }, end: () => { fxRoot.remove(g); if (kind === 'arc') m.material.dispose(); } };
+}
+function shoot(c, auth, o) {
+  const p = o.p.clone(), v = o.v.clone(), L = look(o.look, o.color, o.size || o.r), seen = new Map(); let t = 0, bo = o.bounce || 0, carve = 0, done = false; L.at(p, v);
+  const finish = () => { done = true; o.onEnd?.(p.clone()); if (o.boomR) { if (auth) boom(p, o.boomR); } };
+  const f = {
+    p, v, update(dt) {
+      t += dt; L.tick(dt); const n = Math.max(1, Math.ceil(v.length() * dt / .45)), st = dt / n;
+      for (let i = 0; i < n && !done; i++) {
+        v.y -= (o.grav || 0) * st; const prev = p.clone(); p.addScaledVector(v, st); if (o.step?.(p, v, st) === false) { done = true; break; }
+        if (auth) for (const e of others(c)) { if (gap(p, e) > o.r) continue; if (G.time - (seen.get(e.id) ?? -1e6) < (o.again || 99)) continue; seen.set(e.id, G.time); const k = v.clone().setY(0).normalize().multiplyScalar(o.kb || 0); k.y = o.up ?? (o.kb || 0) * .3; hit(c, e, { d: o.dmg, k: arr(k), s: .3, m: o.m }); burst(p, o.color, 10, 4, .3, .3); sfx('punch', p); if (!o.pierce) finish(); if (o.bounce && o.again) v.multiplyScalar(-1).add(V(rand(-3, 3), 0, rand(-3, 3))); }
+        else if (!o.pierce && !o.again) for (const e of others(c)) if (gap(p, e) < o.r) finish();
+        if (done) break;
+        const low = p.y < (o.floorR ?? Math.min(o.r, .4)), wall = solidAt(p) || Math.abs(p.x) > 43 || Math.abs(p.z) > 43;
+        if (o.carve) { if ((carve -= st) <= 0) { carve = .05; if (auth) boom(p, o.carve); } if (low && v.y < 0) { v.y = 0; p.y = Math.max(p.y, .4); } if (Math.abs(p.x) > 43 || Math.abs(p.z) > 43) done = true; }
+        else if (low || wall) {
+          if (bo-- > 0) { if (low) { p.y = prev.y + .02; v.y = Math.abs(v.y) * .85 + 1; } else { const a = prev.clone(); a.x = p.x; const bx = solidAt(a) || Math.abs(p.x) > 43; a.copy(prev); a.z = p.z; const bz = solidAt(a) || Math.abs(p.z) > 43; if (auth) boom(p, o.chip || .5); if (bx || !bz) v.x *= -1; if (bz || !bx) v.z *= -1; p.copy(prev); } o.onBounce?.(p); }
+          else finish();
+        }
+      }
+      if (!done) { L.at(p, v); o.trail?.(p, dt); if (t > o.life) finish(); } return !done;
+    }, end: () => L.end(),
+  }; G.fx.push(f); return f;
+}
+
+/* ================= the moves =================
+   Each runs on every player's screen. auth is true only for the player who
+   used it: that screen decides what got hit and what broke.
+   p: o origin, d direction, t target, s random seed, h hand (0 left, 1 right) */
+const lob = (p, sp, g) => { if (!p.t) return p.d.clone().multiplyScalar(sp).add(V(0, 5, 0)); const v = p.t.pos.clone().sub(p.o), T = Math.max(.35, v.length() / sp); v.divideScalar(T); v.y += .5 * g * T; return v; };   // arc that lands on the target
+const orbAt = (c, i, col, r, d = .3) => { const o = new Orb(col, .02); fx(d, (t, dt, k) => { o.tick(dt); o.set(undefined, r * Math.min(1, k * 1.6)).at(handPos(c, i)); }, () => o.dispose()); };
+export const handPos = (c, i) => c === G.me && G.vrHand ? G.vrHand(i) : c.avatar.handWorld(i);
+
+export const MOVES = {
+  /* ---- The Bonkest ---- */
+  pull(c, p, auth) {
+    anim(c, 'castL', .5); sfx('pull', c.pos); if (!p.vr) orbAt(c, 0, BLUE, .17); const t = p.t, end = t ? null : p.o.clone().addScaledVector(p.d, Math.min(14, rayWorld(p.o, p.d, 14)));
+    fx(.42, () => { const a = t ? mid(t) : end, b = handPos(c, 0); for (let i = 0; i < 4; i++) { const k = Math.random(), q = a.clone().lerp(b, k), s = k * 20 + G.time * 18; q.x += Math.cos(s) * .28; q.y += Math.sin(s) * .28; spark(q, b.clone().sub(a).multiplyScalar(1.6), BLUE, .26, .3); } });
+    ring(t ? mid(t) : end, p.d, BLUE, 1.6, .2, .35); if (auth) { if (t) hit(c, t, { d: 8, y: 'pull', s: .5, m: 'pull' }); else boom(end, 1.4, c.pos.clone().setY(1.2)); }
+  },
+  push(c, p, auth) {
+    anim(c, 'castR', .45); if (!p.vr) orbAt(c, 1, RED, .17, .15); sfx('push', c.pos); flash(p.o, RED, 40); let n = 0;
+    shoot(c, auth, { p: p.o.clone().addScaledVector(p.d, .5), v: p.d.clone().multiplyScalar(40), look: 'orb', color: RED, r: 1.05, size: .34, floorR: .2, dmg: 12, kb: 25, up: 6.5, pierce: true, life: .5, boomR: 2, m: 'push', trail(q) { if (++n % 2) ring(q, p.d, RED, .3, 1.7, .3); }, onEnd: q => { blast(q, RED, 1.6); sfx('boom', q, .5); } });
+  },
+  drag(c, p, auth) {
+    const t = p.t; anim(c, 'drag', 3); sfx('whoosh', c.pos); if (!t) return; let tick = 0, dm = 0, over = false;
+    if (auth) { c.auto = { t: 3, sp: 11.5 }; lock(c, 3); hit(c, t, { d: 4, y: 'grab', s: 3.5, m: 'drag' }); }
+    const stop = () => { if (over) return; over = true; if (c.anim === 'drag') anim(c, 'castR', .3); if (auth) { c.auto = null; c.lock = 0; const f = fwd(c.yaw).multiplyScalar(25); f.y = 6; if (!t.dead) hit(c, t, { d: 12, y: 'rel', k: arr(f), s: .6, m: 'drag' }); ring(mid(t), fwd(c.yaw), 0xffffff, .3, 2.4, .3); sfx('push', c.pos); } };
+    fx(3, (T, dt) => { if (!G.ents.has(t.id) || t.dead || c.dead || c.stun > 0 || (auth && c.grab)) return false; const f = fwd(c.yaw), q = c.pos.clone().addScaledVector(f, 1.3); spark(q.clone().setY(q.y + .1), V(rand(-2, 2), rand(1, 4), rand(-2, 2)), 0xffc98a, .22, .35, -9); if ((tick += dt) > .09) { tick = 0; puff(q, 2, 0xcbb7a4, .6); if (auth) { boom(q.clone().setY(q.y + 1).addScaledVector(f, .5), 1.15); if ((dm += .09) > .3) { dm = 0; hit(c, t, { d: 1.4, m: 'drag' }); } } } }, stop);
+  },
+  barrage(c, p, auth) {
+    anim(c, 'spin', .38); sfx('whoosh', c.pos); let n = 0, on = false, t0 = p.t; if (!(G.vr && c === G.me)) ring(mid(c), UP, 0xffffff, .4, 2.2, .3); if (auth) lock(c, 3.4);
+    if (auth && t0) c.stick = { id: t0.id, t: 3.4 };
+    fx(3.4, (t, dt) => {
+      if (c.dead || c.stun > 0 || c.grab) return false;
+      if (t > .3 && !on) { on = true; anim(c, 'barrage', 3.1); if (auth) for (const e of others(c)) if (gap(mid(c), e) < 2.4) { hit(c, e, { d: 9, s: .6, m: 'barrage' }); sfx('thud', e.pos); burst(mid(e), 0xffffff, 14, 6, .35, .3); } }
+      if (on && t - .35 > n * .1) { n++; const f = fwd(c.yaw), q = c.pos.clone().addScaledVector(f, rand(.7, 1.5)).add(V(rand(-.4, .4), rand(.8, 1.6), rand(-.4, .4))); ring(q, f, n % 2 ? 0xfff1c4 : 0xffffff, .1, .55, .16); sfx('punch', q, .6); if (auth) { const e = front(c, 2.7, 1.2); if (e) hit(c, e, { d: 1.1, s: .35, m: 'barrage' }); if (n % 4 === 0) boom(c.pos.clone().addScaledVector(f, 1.3).setY(c.pos.y + 1), .5); } }
+    }, () => { if (c.anim === 'barrage') anim(c, 'p2', .3); if (auth) { c.lock = 0; c.stick = null; } });
+  },
+  pullmax(c, p, auth) {
+    anim(c, 'raise', .7); sfx('pull', c.pos); if (auth) c.orbKill = false; const o = new Orb(BLUE, .3), D = 7; let a0 = c.yaw, dm = 0, wh = 0, stay = null, st = 0;
+    const f = {
+      o, linger: false, by: c.id, update(dt) {
+        st += dt; o.tick(dt); if (this.gone) return false;
+        if (this.linger) { o.set(undefined, 1.7 + Math.sin(G.time * 10) * .12).at(stay); inward(stay, BLUE, 5, 3); return st < 3.05; }
+        const k = clamp(st / 1.6, 0, 1), r = lerp(1.2, 5.2, k), a = a0 + st * 3.6; o.set(undefined, lerp(.3, 1.7, k)).at(V(c.pos.x - Math.sin(a) * r, c.pos.y + 1.5 + Math.sin(st * 2) * .4, c.pos.z - Math.cos(a) * r)); inward(o.pos, BLUE, 3.4, 3); spark(o.pos.clone(), V(0, .3, 0), BLUE, 1.5, .35);
+        if ((wh -= dt) < 0) { wh = .9; sfx('orbit', o.pos); }
+        if (auth && (dm += dt) > .12) { dm = 0; boom(o.pos, o.r * .95); for (const e of others(c)) { const g = gap(o.pos, e); if (g < o.r + .3) hit(c, e, { d: 3.4, k: arr(o.pos.clone().sub(mid(e)).multiplyScalar(1.5)), s: .2, m: 'pullmax' }); else if (g < 8) hit(c, e, { d: 0, k: arr(o.pos.clone().sub(mid(e)).normalize().multiplyScalar(2.6)), m: 'pullmax' }); } }
+        if (c.dead) return false;
+        if (st >= D) { if (auth && c.orbKill) { this.hold(o.pos.clone()); net.send({ k: 'lg', p: arr(o.pos) }); toast('The sphere is frozen. Hit it with Push Max!', 3); return true; } return false; }
+      }, hold(q) { this.linger = true; stay = q; st = 0; sfx('ready', q); ring(q, UP, BLUE, .5, 5, .6); }, end() { burst(o.pos, BLUE, 24, 5, .4, .5); o.dispose(); G.orbs.delete(f); },
+    }; G.orbs.add(f); G.fx.push(f);
+  },
+  pushmax(c, p, auth) {
+    anim(c, 'castR', .35); sfx('push', c.pos); flash(p.o, RED, 60); ring(p.o, p.d, RED, .1, 1, .2); let d = p.d.clone();
+    if (auth) for (const f of G.orbs) if (f.linger) { const v = f.o.pos.clone().sub(p.o); if (v.angleTo(d) < .35) d = v.normalize(); }
+    shoot(c, auth, { p: p.o, v: d.multiplyScalar(72), look: 'orb', color: RED, r: .45, size: .26, dmg: 20, kb: 30, up: 8, life: .85, boomR: 2.4, m: 'pushmax', trail: q => { for (let i = 0; i < 3; i++) spark(q, V(rand(-1, 1), rand(-1, 1), rand(-1, 1)), RED, .4, .3); }, step(q) { if (auth) for (const f of G.orbs) if (f.linger && f.o.pos.distanceTo(q) < f.o.r + .5) { const at = f.o.pos.clone(); f.gone = true; sing(c, at, true); net.send({ k: 'sg', p: arr(at) }); return false; } }, onEnd: q => { blast(q, RED, 2.4); sfx('boom', q, .8); } });
+  },
+  purple(c, p, auth) {
+    anim(c, 'cast2', .8); sfx('pull', c.pos); if (auth) lock(c, .6); const go = d => { const o = p.vr ? p.o : c.pos.clone().add(V(0, 1.35, 0)).addScaledVector(d, 1.3); blast(o, PURPLE, 1.6); sfx('bigboom', o, .8); let k = 0; shoot(c, auth, { p: o, v: d.clone().multiplyScalar(27), look: 'orb', color: PURPLE, r: 1.5, size: 1.35, dmg: 46, kb: 20, up: 8, pierce: true, carve: 2.2, life: 2.3, m: 'purple', trail(q) { if (++k % 4 === 0) ring(q, d, PURPLE, 1.2, 2.8, .35); inward(q, PURPLE, 3, 3); spark(q, V(rand(-2, 2), rand(-2, 2), rand(-2, 2)), PURPLE, 1.6, .4); G.shake = Math.max(G.shake, .12); }, onEnd: q => { blast(q, PURPLE, 5); sfx('boom', q); if (auth) boom(q, 4); } }); };
+    if (p.vr) return go(p.d);
+    const a = new Orb(BLUE, .2), b = new Orb(RED, .2); fx(.55, (t, dt, k) => { const f = fwd(c.yaw), r = V(-f.z, 0, f.x), q = c.pos.clone().add(V(0, 1.4, 0)).addScaledVector(f, .9), w = (1 - k) * .9; a.at(q.clone().addScaledVector(r, w)); b.at(q.clone().addScaledVector(r, -w)); a.set(undefined, .18 + k * .2); b.set(undefined, .18 + k * .2); a.tick(dt); b.tick(dt); inward(q, k > .7 ? PURPLE : k % .1 < .05 ? BLUE : RED, 1.5, 2); }, () => { a.dispose(); b.dispose(); if (!c.dead) go(auth && c.aimNow ? c.aimNow() : p.d); });
+  },
+  stop(c, p, auth) {
+    anim(c, 'cast2', .8); sfx('stop', c.pos); const at = c.pos.clone(), R = 11, D = 5, m = new THREE.Mesh(domeG, domeM.clone()); m.position.copy(at); fxRoot.add(m); const got = new Set(); let chk = 0; ring(at.clone().setY(at.y + .1), UP, 0xcdefff, .5, R * 1.05, .5);
+    fx(D, (t, dt) => { m.scale.setScalar(R * (1 - (1 - Math.min(1, t / .35)) ** 3) + .01); m.material.uniforms.t.value = t; m.material.uniforms.a.value = Math.min(1, (D - t) * 3); if (auth && t > .2 && (chk -= dt) < 0) { chk = .15; for (const e of others(c)) if (!got.has(e.id) && e.pos.distanceTo(at) < R) { got.add(e.id); hit(c, e, { d: 4, y: 'stop', s: D - t, m: 'stop' }); } } }, () => { m.removeFromParent(); m.material.dispose(); });
+  },
+
+  /* ---- The Bessal ---- */
+  knock(c, p, auth) { anim(c, 'p1', .3); sfx('whoosh', c.pos); const f = p.d.clone().setY(0).normalize(); if (auth) { c.fling = { v: f.clone().multiplyScalar(17), t: .26 }; lock(c, .7); } let a = false, t1 = null; fx(.72, t => { spark(mid(c), V(rand(-1, 1), rand(-1, 1), rand(-1, 1)), LAVA, .4, .3); if (!auth) return; if (!a && t < .4) { const e = front(c, 2.1, 1.3); if (e) { a = true; t1 = e; c.fling = null; c.vel.set(0, 0, 0); hit(c, e, { d: 9, s: .6, m: 'knock' }); sfx('punch', e.pos); ring(mid(e), f, 0xffffff, .1, 1, .2); } else if (solidAt(mid(c).addScaledVector(f, .8))) boom(mid(c).addScaledVector(f, 1), 1.3); } if (a && t > .5 && t1) { const k = f.clone().multiplyScalar(16); k.y = 5; hit(c, t1, { d: 12, k: arr(k), s: .4, m: 'knock' }); blast(mid(t1), LAVA, 1.3); net.send({ k: 'fx', n: 'bl', p: arr(mid(t1)), r: 1.3 }); sfx('thud', t1.pos); t1 = null; anim(c, 'p0', .3); } }); },
+  shards(c, p, auth) { anim(c, 'castR', .35); sfx('whoosh', c.pos); for (let i = -2; i <= 2; i++) shoot(c, auth, { p: p.o, v: p.d.clone().applyAxisAngle(UP, i * .09).multiplyScalar(36), look: 'shard', color: LAVA, r: .3, size: .2, dmg: 5.5, kb: 3, grav: 4, life: .9, boomR: .7, m: 'shards', trail: q => spark(q, V(), LAVA, .16, .2), onEnd: q => burst(q, 0xe2683c, 8, 4, .2, .3, -8) }); },
+  slam(c, p, auth) { anim(c, 'smash', .8); const t = p.t; if (auth) { lock(c, .75); if (t) hit(c, t, { d: 3, y: 'grab', s: .5, u: 1.7, m: 'slam' }); } later(.42, () => { const q = c.pos.clone().addScaledVector(fwd(c.yaw), 1.3); q.y = c.pos.y; if (auth && t && !t.dead) hit(c, t, { d: 19, y: 'rel', k: [0, 9, 0], s: .7, m: 'slam' }); if (auth) { boom(q.clone().setY(q.y + .4), 1.8); if (!t) area(c, q, 2.2, 9, 8, 'slam'); } crater(q, 2.3); puff(q, 10, 0xcbb7a4, 2); ring(q.clone().setY(q.y + .1), UP, LAVA, .4, 3.4, .4); burst(q, LAVA, 30, 8, .3, .5, -14); sfx('boom', q); G.shake = Math.max(G.shake, .35); }); },
+  stomp(c, p, auth) { anim(c, 'stomp', .55); if (auth) lock(c, .5); later(.26, () => { const at = c.pos.clone().setY(c.pos.y + .12), got = new Set(); crater(at, 2.6); sfx('boom', at); G.shake = Math.max(G.shake, .3); for (let i = 0; i < 3; i++) later(i * .06, () => ring(at, UP, i ? LAVA : 0xffffff, .5, 8.4, .5)); if (auth) boom(at.clone().setY(at.y + .3), 1.6); fx(.5, (t, dt, k) => { const r = 8.4 * (1 - (1 - k) ** 2); for (let i = 0; i < 3; i++) { const a = rand(6.28); spark(at.clone().add(V(Math.cos(a) * r, 0, Math.sin(a) * r)), V(0, rand(3, 7), 0), LAVA, .35, .4, -14); } if (auth) for (const e of others(c)) if (!got.has(e.id) && Math.hypot(e.pos.x - at.x, e.pos.z - at.z) < r + .4 && Math.abs(e.pos.y - at.y) < 1.2) { got.add(e.id); const v = e.pos.clone().sub(at).setY(0).normalize().multiplyScalar(4); v.y = 12; hit(c, e, { d: 14, k: arr(v), s: .5, m: 'stomp' }); } }); }); },
+  cleave(c, p, auth) { anim(c, 'p2', .3); sfx('slash', c.pos); shoot(c, auth, { p: p.o.clone().addScaledVector(p.d, .8), v: p.d.clone().multiplyScalar(38), look: 'arc', color: LAVA, r: 1.7, size: 2, dmg: 22, kb: 11, pierce: true, carve: 1.25, life: 1, m: 'cleave', trail: q => { spark(q.clone().add(V(rand(-2, 2), 0, rand(-2, 2))), V(0, 1, 0), 0xffb02e, .4, .3); } }); },
+  lava(c, p, auth) { anim(c, 'castR', .4); sfx('push', c.pos); shoot(c, auth, { p: p.o, v: lob(p, 24, 15), look: 'orb', color: LAVA, r: .5, dmg: 6, grav: 15, life: 4, boomR: 3.4, m: 'lava', trail: q => { spark(q, V(rand(-1, 1), rand(1), rand(-1, 1)), LAVA, .5, .5); }, onEnd: q => { blast(q, LAVA, 4.2); sfx('boom', q); crater(q, 4); if (auth) area(c, q, 5, 26, 14, 'lava'); if (q.y > 2) return; const at = q.clone().setY(.15); let n = 0; fx(3.5, (t, dt) => { for (let i = 0; i < 3; i++) { const a = rand(6.28), r = Math.sqrt(rand()) * 3.4; spark(at.clone().add(V(Math.cos(a) * r, 0, Math.sin(a) * r)), V(0, rand(.4, 2), 0), Math.random() < .3 ? GOLD : LAVA, .7, .6); } if (auth && (n += dt) > .4) { n = 0; for (const e of others(c)) if (e.pos.distanceTo(at) < 3.6) hit(c, e, { d: 2.2, m: 'lava' }); } }); } }); },
+  meteor(c, p, auth) { const f = p.d.clone(); anim(c, 'raise', .5); sfx('whoosh', c.pos); burst(c.pos, LAVA, 30, 7, .4, .5); let land = null, down = false; const flat = p.d.clone().setY(0).normalize(), dist = clamp(rayWorld(p.o, p.d, 26), 4, 26); land = c.pos.clone().addScaledVector(flat, dist * Math.cos(Math.asin(clamp(f.y, -.95, .95)))).setY(0); if (p.t) land.copy(p.t.pos).setY(0); land.x = clamp(land.x, -40, 40); land.z = clamp(land.z, -40, 40); if (auth) { lock(c, 1.1); c.safe = Math.max(c.safe, 1.1); c.path = { a: c.pos.clone(), b: land.clone(), t: 0, d: 1, h: 13 }; } fx(1, (t, dt, k) => { if (k > .5 && !down) { down = true; anim(c, 'dive', .6); } for (let i = 0; i < 3; i++) spark(mid(c), V(rand(-1, 1), rand(0, 3), rand(-1, 1)), LAVA, .9, .5); if (Math.random() < .3) ring(land.clone().setY(.1), UP, LAVA, 5, 4.4, .2); }, () => { if (c.dead) return; const q = c.pos.clone(); blast(q, LAVA, 6); crater(q, 6); sfx('bigboom', q); G.shake = Math.max(G.shake, .6); if (auth) { boom(q.clone().setY(q.y + .6), 5); area(c, q, 7, 38, 20, 'meteor'); } }); },
+  shatter(c, p, auth) { anim(c, 'raise', 1); sfx('slash', c.pos); const at = c.pos.clone(), R = 10; let n = 0, h = 0; fx(4, (t, dt) => { if ((n -= dt) < 0) { n = .05; const a = rand(6.28), r = Math.sqrt(rand()) * R, q = at.clone().add(V(Math.cos(a) * r, rand(.4, 5), Math.sin(a) * r)); slash(q, Math.random() < .3 ? 0xffffff : LAVA, rand(3, 7)); sfx('slash', q, .35); if (auth && Math.random() < .7) boom(q, 1.1); } if (Math.random() < .2) ring(at.clone().setY(.12), UP, LAVA, R, R * .97, .25); if (auth && (h += dt) > .3) { h = 0; for (const e of others(c)) if (Math.hypot(e.pos.x - at.x, e.pos.z - at.z) < R) { hit(c, e, { d: 3.2, s: .12, m: 'shatter' }); slash(mid(e), 0xffffff, 3); } } }); },
+
+  /* ---- Jackpot Man ---- */
+  coins(c, p, auth) { anim(c, 'castL', .55); for (let i = 0; i < 5; i++) later(i * .08, () => { if (c.dead) return; const d = auth && c.aimNow && !p.vr ? c.aimNow() : p.d; sfx('coin', c.pos); shoot(c, auth, { p: handPos(c, 0), v: d.clone().multiplyScalar(48), look: 'coin', color: GOLD, r: .32, size: .17, dmg: 4.4, kb: 3, life: 1, boomR: .5, m: 'coins', trail: q => spark(q, V(), GOLD, .2, .2), onEnd: q => burst(q, GOLD, 7, 4, .2, .3, -9) }); }); },
+  pinball(c, p, auth) { anim(c, 'castR', .35); sfx('ting', c.pos); shoot(c, auth, { p: p.o, v: p.d.clone().multiplyScalar(27), look: 'ball', color: 0xdfe3ec, r: .4, size: .34, dmg: 13, kb: 10, up: 4, bounce: 7, again: .4, pierce: true, grav: 9, life: 3.6, chip: .9, m: 'pinball', trail: q => spark(q, V(), 0xbfd4ff, .3, .25), onBounce: q => { sfx('ting', q); ring(q, UP, GOLD, .2, 1.1, .2); }, onEnd: q => burst(q, 0xdfe3ec, 14, 5, .25, .4) }); },
+  cashgrab(c, p, auth) { anim(c, 'castR', .4); const t = p.t; if (!t) return; sfx('win', c.pos, .7); for (let i = 0; i < 26; i++) { const a = mid(t).add(V(rand(-.4, .4), rand(-.5, .5), rand(-.4, .4))); spark(a, mid(c).sub(a).multiplyScalar(rand(1.4, 2.4)).add(V(0, rand(1, 3), 0)), GOLD, .3, .5); } if (auth) { const k = fwd(c.yaw).multiplyScalar(11); k.y = 4; hit(c, t, { d: 12, y: 'steal', k: arr(k), s: .4, m: 'cashgrab' }); c.hp = Math.min(100, c.hp + 10); c.en = Math.min(100, c.en + 25); toast('Stole 10 health and 25 energy', 1.6); } },
+  reels(c, p, auth) { anim(c, 'raise', .9); sfx('reel', c.pos); const r = Math.floor(seeded(p.s)() * 5), N = [['HEAL', 0x59d36b], ['SPEED', 0x7fd4ff], ['BOOM', LAVA], ['ENERGY', GOLD], ['LUCKY', PURPLE]]; let k = 0; fx(.85, (t, dt) => { if ((k -= dt) < 0) { k = .12; floatText(mid(c).setY(c.pos.y + 2.5), ['HEAL', 'SPEED', 'BOOM', 'ENERGY', 'LUCKY'][Math.floor(rand(5))], '#cfd6e6', .13); } }, () => { if (c.dead) return; const q = mid(c); sfx('win', c.pos); floatText(q.clone().setY(c.pos.y + 2.5), N[r][0], '#ffd23f', 1.4); burst(q, N[r][1], 50, 6, .4, .7); ring(q, UP, N[r][1], .4, 3, .5); if (r === 2) { blast(q, LAVA, 5); sfx('boom', q); if (auth) { boom(q, 3); area(c, q, 6, 22, 20, 'reels'); } } if (auth) { if (r === 0) c.hp = Math.min(100, c.hp + 30); if (r === 1) c.fast = 7; if (r === 3) c.en = 100; if (r === 4) gain(c, 40); } }); },
+  coinstorm(c, p, auth) { anim(c, 'cast2', 2.5); let n = 0; if (auth) c.slow = 2.5; fx(2.5, (t, dt) => { if (c.dead || c.stun > 0) return false; if ((n -= dt) < 0) { n = .055; const d = (auth && c.aimNow ? c.aimNow() : c.aimSeen || p.d).clone().add(V(rand(-.06, .06), rand(-.04, .05), rand(-.06, .06))).normalize(); sfx('coin', c.pos, .7); const o = handPos(c, Math.random() < .5 ? 0 : 1); shoot(c, auth, { p: o, v: d.multiplyScalar(52), look: 'coin', color: GOLD, r: .4, size: .19, dmg: 2, kb: 3.5, up: .5, life: .8, boomR: .7, m: 'coinstorm', onEnd: q => burst(q, GOLD, 5, 4, .2, .25, -9) }); } }); },
+  megaball(c, p, auth) { anim(c, 'cast2', .5); sfx('push', c.pos); shoot(c, auth, { p: p.o.clone().addScaledVector(p.d, 1.4), v: p.d.clone().multiplyScalar(23), look: 'ball', color: 0xdfe3ec, r: 1.25, size: 1.15, floorR: 1.1, dmg: 17, kb: 18, up: 7, bounce: 4, again: .5, pierce: true, grav: 10, life: 3, chip: 2, boomR: 4.2, m: 'megaball', trail: q => spark(q, V(rand(-1, 1), 0, rand(-1, 1)), 0xbfd4ff, 1.2, .3), onBounce: q => { sfx('thud', q); ring(q, UP, GOLD, .8, 3, .3); G.shake = Math.max(G.shake, .15); }, onEnd: q => { blast(q, GOLD, 5); sfx('boom', q); if (auth) area(c, q, 5.5, 22, 18, 'megaball'); } }); },
+  goldrush(c, p, auth) { anim(c, 'plow', 2.4); sfx('win', c.pos); if (auth) { c.auto = { t: 2.4, sp: 17 }; lock(c, 2.4); } const seen = new Map(); let n = 0; fx(2.4, (t, dt) => { if (c.dead || c.stun > 0 || c.grab) return false; const f = fwd(c.yaw), q = mid(c).addScaledVector(f, 1); for (let i = 0; i < 3; i++) spark(mid(c).add(V(rand(-.4, .4), rand(-.8, .6), rand(-.4, .4))), f.clone().multiplyScalar(-3), GOLD, .5, .4); if ((n -= dt) < 0) { n = .1; ring(q, f, GOLD, .5, 1.8, .25); if (auth) { boom(q, 1.35); for (const e of others(c)) if (gap(q, e) < 1.5 && G.time - (seen.get(e.id) ?? -9) > .6) { seen.set(e.id, G.time); const k = f.clone().multiplyScalar(18); k.y = 9; hit(c, e, { d: 15, k: arr(k), s: .5, m: 'goldrush' }); sfx('thud', e.pos); burst(mid(e), GOLD, 26, 7, .4, .5, -8); } } } }, () => { if (auth) { c.auto = null; c.lock = 0; } }); },
+  lucky777(c, p, auth) { anim(c, 'raise', 1.2); sfx('reel', c.pos); const at = p.o.clone().addScaledVector(p.d, rayWorld(p.o, p.d, 32)); if (p.t) at.copy(p.t.pos); at.x = clamp(at.x, -40, 40); at.z = clamp(at.z, -40, 40); at.y = 0; const g = slotMachine(); fxRoot.add(g); g.rotation.y = c.yaw + Math.PI; fx(1.25, (t, dt, k) => { g.position.copy(at).setY(30 * (1 - k * k)); g.rotation.z = (1 - k) * .4; if (Math.random() < .3) ring(at.clone().setY(.1), UP, GOLD, 7, 6.4, .2); }, () => { blast(at.clone().setY(1), GOLD, 7); crater(at, 6.5); sfx('bigboom', at); sfx('win', at); G.shake = Math.max(G.shake, .7); if (auth) { boom(at.clone().setY(1), 5.5); area(c, at, 7, 44, 20, 'lucky777'); } for (let i = 0; i < 80; i++) spark(at.clone().setY(2), V(rand(-8, 8), rand(5, 15), rand(-8, 8)), GOLD, .5, 1.4, -18); fx(1.6, (t, dt, k) => { g.scale.setScalar(1 - Math.max(0, k - .7) / .3 + .001); }, () => g.removeFromParent()); }); },
+};
+
+const domeG = new THREE.SphereGeometry(1, 40, 20, 0, Math.PI * 2, 0, Math.PI / 2);
+const domeM = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: { t: { value: 0 }, a: { value: 1 } }, vertexShader: 'varying vec3 p,n,v;void main(){p=position;vec4 m=modelViewMatrix*vec4(position,1.);n=normalize(normalMatrix*normal);v=normalize(-m.xyz);gl_Position=projectionMatrix*m;}', fragmentShader: 'varying vec3 p,n,v;uniform float t,a;void main(){float f=1.-abs(dot(normalize(n),normalize(v)));float g=smoothstep(.9,1.,sin(p.y*40.-t*5.))+smoothstep(.96,1.,sin(atan(p.x,p.z)*24.+t));vec3 c=mix(vec3(.03,.05,.16),vec3(.55,.9,1.),pow(f,2.5)+g*.4);gl_FragColor=vec4(c,a*(.5+f*.45));}' });
+let slotG; function slotMachine() { if (!slotG) { slotG = new THREE.Group(); const L = c => new THREE.MeshLambertMaterial({ color: c }), B = (x, y, z, c, px, py, pz, m) => { const q = new THREE.Mesh(new THREE.BoxGeometry(x, y, z), m || L(c)); q.position.set(px, py, pz); slotG.add(q); }; B(4, 6, 2.6, 0xc8322f, 0, 3, 0); B(4.4, .5, 3, 0xf2b321, 0, 6.1, 0); B(4.4, .5, 3, 0xf2b321, 0, .25, 0); B(3.4, 1.8, .2, 0x2a2230, 0, 4, 1.3); for (const x of [-1.05, 0, 1.05]) { B(.95, 1.5, .2, 0xfff4dc, x, 4, 1.36); B(.6, .2, .2, 0, x, 4.45, 1.42, new THREE.MeshBasicMaterial({ color: 0xff3b30 })); B(.2, .9, .2, 0, x + .1, 3.95, 1.42, new THREE.MeshBasicMaterial({ color: 0xff3b30 })); } B(2.4, .5, .6, 0xf2b321, 0, 1.6, 1.4); B(.2, 2, .2, 0xd8d8de, 2.3, 4, 0); } return slotG.clone(); }
+
+// The frozen blue sphere turns purple, the song builds, and it blows on the drop.
+G.orbs = new Set();
+export function sing(c, at, auth) {
+  song(); const o = new Orb(BLUE, 1.7).at(at), A = new THREE.Color(BLUE), B = new THREE.Color(PURPLE), C = new THREE.Color(); blast(at, PURPLE, 2.5); const beat = BUILD / 16; let n = 0; G.feed.push(['Run.', 5]);
+  fx(BUILD, (t, dt, k) => { C.copy(A).lerp(B, Math.min(1, t * 1.2)); o.set(C, lerp(1.7, 3.1, k * k) + Math.abs(Math.sin(t / beat * Math.PI)) * .22 * (1 + k)).at(at.clone().add(V(rand(-.1, .1) * k, rand(-.1, .1) * k, rand(-.1, .1) * k))); o.tick(dt * (1 + k * 4)); inward(at, Math.random() < .7 ? PURPLE : 0xffffff, 5 + k * 6, 2 + Math.floor(k * 6)); if (t > n * beat) { n++; ring(at, UP, PURPLE, 1.5, 4 + k * 7, .4); flash(at, PURPLE, 40 + k * 120); G.shake = Math.max(G.shake, .06 + k * .16); } },
+    () => { o.dispose(); if (G.mode !== 'game') return; for (let i = 0; i < 4; i++) later(i * .09, () => blast(at, i % 2 ? 0xffffff : PURPLE, 13 - i * 2, true)); sfx('bigboom', at, 1.4); G.shake = 1; crater(at.clone().setY(0), 13); if (auth) { boom(at, 15.5); area(c, at, 16, 90, 30, 'purplesong', { up: 14 }); } fx(.8, () => { for (let i = 0; i < 6; i++) spark(at.clone().setY(rand(0, 26)), V(rand(-2, 2), rand(8, 20), rand(-2, 2)), PURPLE, 2.6, .5); }); });
+}
+
+/* ================= using a move ================= */
+export function reason(c, i) {
+  const m = moveOf(c, i); if (!canAct(c)) return 'stuck'; if (c.lock > 0 || c.block) return 'busy'; if (c.cd[i] > 0) return 'cooling'; if (!c.awake && c.en < m.cost) return 'energy'; return '';
+}
+export const moveOf = (c, i) => CHARS[c.char][c.awake ? 'awk' : 'base'][i];
+const GRABS = { drag: 3.4, slam: 3.4, cashgrab: 3.6 };
+// aim: {o, d}, opt.vr: hands or controllers, opt.near: a target already chosen by hand
+export function cast(c, i, aim, opt = {}) {
+  const why = reason(c, i), m = moveOf(c, i);
+  if (why) { if (why === 'energy') toast('Not enough energy', 1); if (why === 'cooling') toast(m.name + ' is recharging', .9); if (why !== 'busy') sfx('no'); return false; }
+  if (opt.vr || G.vr) { const a = pickTarget(c, aim.o, aim.d, 36, G.handsOn ? .2 : .07); if (a && ![...G.orbs].some(f => f.linger && f.o.pos.clone().sub(aim.o).angleTo(aim.d) < .3)) aim = { o: aim.o, d: mid(a).sub(aim.o).normalize() }; }   // aim help in the headset
+  let t = null; if (GRABS[m.id]) { t = opt.near || front(c, GRABS[m.id]); if (!t && m.id !== 'slam') { toast('Get closer to grab someone', 1.2); sfx('no'); c.cd[i] = .6; anim(c, 'castR', .3); return false; } }
+  else if (m.id === 'pull') t = pickTarget(c, aim.o, aim.d, 28, opt.vr ? .3 : .16); else if (m.id === 'barrage') t = front(c, 5, 1.2); else if (['meteor', 'lucky777', 'lava'].includes(m.id)) t = pickTarget(c, aim.o, aim.d, 32, opt.vr ? .2 : .07);
+  if (!c.awake) c.en -= m.cost; c.cd[i] = m.cd; const s = Math.floor(rand(1e9));
+  net.send({ k: 'c', m: m.id, o: arr(aim.o), d: [aim.d.x, aim.d.y, aim.d.z].map(v => +v.toFixed(3)), t: t?.id, s, v: opt.vr ? 1 : 0 });
+  MOVES[m.id](c, { o: aim.o.clone(), d: aim.d.clone(), t, s, vr: !!opt.vr }, true); return true;
+}
+export function remoteCast(c, e) {
+  if (!Object.hasOwn(MOVES, e.m)) return; const d = vec(e.d); if (d.lengthSq() < .01) return; MOVES[e.m](c, { o: vec(e.o), d: d.normalize(), t: G.ents.get(e.t), s: num(e.s, 1, 0, 1e9), vr: !!e.v }, false);
+}
+
+/* ================= basic punches ================= */
+export function punch(c) {
+  if (!free(c) || c.pcd > 0) return; c.combo = G.time - (c.lastP || 0) < .9 ? (c.combo + 1) % 4 : 0; c.lastP = G.time; const n = c.combo, last = n === 3; c.pcd = last ? .55 : .24; anim(c, 'p' + n, last ? .36 : .24); sfx('swing', c.pos); const f = fwd(c.yaw), t = front(c, 2.5, 1.1);
+  later(.07, () => { if (t && !t.dead) { const k = f.clone().multiplyScalar(last ? 14 : 1.5); k.y = last ? 5 : 0; hit(c, t, { d: last ? 7 : 3.5, k: arr(k), s: last ? .5 : .4, m: 'punch' }); const q = mid(t).lerp(mid(c), .25).setY(c.pos.y + 1.35); ring(q, f, 0xffffff, .1, last ? 1.3 : .7, .18); burst(q, 0xfff1c4, last ? 18 : 8, 5, .28, .25); sfx(last ? 'thud' : 'punch', q); net.send({ k: 'fx', n: 'pu', p: arr(q) }); } else boom(c.pos.clone().addScaledVector(f, 1.2).setY(c.pos.y + 1.1), last ? .8 : .35); });
+}
+export function vrPunch(c, p, v, hand) {
+  if (!canAct(c) || c.lock > 0 || c.hcd[hand] > 0) return; const sp = v.length();
+  for (const e of others(c)) if (gap(p, e) < .16) { c.hcd[hand] = .28; const k = v.clone().normalize().multiplyScalar(sp * 2.1); k.y = Math.max(1, k.y); hit(c, e, { d: clamp(2 + sp * 1.3, 3, 11), k: arr(k), s: .4, m: 'punch' }); ring(p, v, 0xffffff, .05, .5 + sp * .1, .18); burst(p, 0xfff1c4, 10, 4, .2, .25); sfx(sp > 4 ? 'thud' : 'punch', p); G.pulse?.(hand, .8, 60); net.send({ k: 'fx', n: 'pu', p: arr(p) }); return; }
+  if (sp > 2.6 && solidAt(p)) { c.hcd[hand] = .3; boom(p, .5); G.pulse?.(hand, .6, 50); }
+}
