@@ -28,7 +28,7 @@ export class Orb {
   set(color, r) { if (color !== undefined) { this.color = color; this.m.material.uniforms.c.value.set(color); this.s.material.color.set(color); } if (r !== undefined) { this.r = r; this.g.scale.setScalar(Math.max(.001, r)); } return this; }
   at(p) { this.g.position.copy(p); return this; }
   get pos() { return this.g.position; }
-  tick(dt) { this.m.material.uniforms.t.value += dt; this.s.scale.setScalar(4.6 + Math.sin(G.time * 9) * .4); if (G.cam && !G.vr) this.alpha(clamp((this.g.position.distanceTo(G.cam) - this.r * 1.3) / 1.6, .12, 1)); }   // see through it when it passes the camera
+  tick(dt) { this.m.material.uniforms.t.value += dt; this.s.scale.setScalar(4.6 + Math.sin(G.time * 9) * .4); if (G.cam && !G.vr && this.r > .5) this.alpha(clamp((this.g.position.distanceTo(G.cam) - this.r * 1.3) / 1.6, .12, 1)); }   // see through it when it passes the camera
   alpha(a) { this.m.material.uniforms.a.value = a; this.s.material.opacity = a; }
   dispose() { fxRoot.remove(this.g); this.m.material.dispose(); this.s.material.dispose(); }
 }

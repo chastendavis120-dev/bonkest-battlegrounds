@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import { V, UP, G, clamp, lerp, damp, rand, fwd, arr, vec, num, toast, r2 } from './util.js';
-import { CHARS, IDS } from './chars.js';
+import { CHARS, IDS, HOLD } from './chars.js';
 import { arena, buildWorld, updateWorld, resetWorld, broken, applyBroken, moveBody, rayWorld, smash, CELL } from './world.js';
-import { fxRoot, updateFx, clearFx, partMat, blast, ring, burst, floatText, Orb } from './fx.js';
-import { Avatar } from './avatar.js';
+import { fxRoot, updateFx, clearFx, partMat, spark, blast, ring, burst, floatText, Orb } from './fx.js';
+import { Avatar, EYE } from './avatar.js';
 import { unlock, sfx } from './audio.js';
 import { net } from './net.js';
-import { mid, anim, applyHit, died, awaken, awakenFx, canAct, free, cast, remoteCast, punch, vrPunch, boom, sing, pickTarget, front, hit, MOVES } from './moves.js';
+import { mid, anim, applyHit, died, awaken, awakenFx, canAct, free, cast, remoteCast, punch, vrPunch, boom, sing, refuse, moveOf, handPos, pickTarget, front, hit, MOVES } from './moves.js';
 import { read, gestures, resetHands, orbState, _H } from './hands.js';
 import { fighterBoard, lobbyBoard, pickBoard } from './boards.js';
 import { drawHud, vrHud, panel, veil } from './hud.js';
@@ -60,7 +60,7 @@ async function enter(lobby) {
   G.me.aimNow = () => (G.vr ? handAim(1) : deskAim()).d; hub.visible = false; redraw(); toast(lobby < 0 ? 'Hit the dummy to fill your awakening bar' : 'Lobby ' + (lobby + 1), 3); if (!G.vr) lockMouse();
 }
 export function leave(msg) {
-  if (G.mode !== 'game') return; net.leave(); clearFx(); G.orbs.clear(); for (const id of [...G.ents.keys()]) dropEnt(id); G.me = G.dummy = null; G.mode = 'hub'; hub.visible = true; resetWorld(); resetHands(); hubAlign = true; try { document.exitPointerLock?.(); } catch { } G.joining = msg || ''; if (msg) setTimeout(() => { G.joining = ''; lobB.redraw(); }, 4000); redraw();
+  if (G.mode !== 'game') return; endHold(); net.leave(); clearFx(); G.orbs.clear(); for (const id of [...G.ents.keys()]) dropEnt(id); G.me = G.dummy = null; G.mode = 'hub'; hub.visible = true; resetWorld(); resetHands(); hubAlign = true; try { document.exitPointerLock?.(); } catch { } G.joining = msg || ''; if (msg) setTimeout(() => { G.joining = ''; lobB.redraw(); }, 4000); redraw();
 }
 function press(id) {
   if (!id) return; unlock(); if (id.startsWith('char:')) { G.charId = id.slice(5); store.set('bonk-char', G.charId); sfx('click'); if (G.me) setChar(G.me, G.charId); redraw(); } else if (id === 'solo') enter(-1); else if (id.startsWith('lobby:')) enter(+id.slice(6)); else if (id === 'leave') { sfx('click'); leave(); }
@@ -68,11 +68,11 @@ function press(id) {
 function hover(h, src) { const id = h?.id || null; for (const b of boards()) { const v = h?.board === b ? id : null; if (b.hover !== v) { b.hover = v; b.redraw(); if (v) sfx('hover'); } } }
 
 /* ================= multiplayer ================= */
-const pack = e => { const s = { n: e.name, c: IDS.indexOf(e.char), p: arr(e.pos), v: arr(e.vel), y: r2(e.yaw), i: r2(e.pitch), hp: Math.round(e.hp), a: e.awake ? 1 : 0, x: e.dead ? 1 : 0, b: e.block ? 1 : 0, t: e.stun > 0 ? 1 : 0, g: e.ground ? 1 : 0, q: e.grab ? 1 : 0, k: e.kills, m: ['p0', 'p1', 'p2', 'p3'].includes(e.anim) ? e.anim : '' }; if (G.vr && e.pose) { const P = e.pose; s.h = [...arr(P.h), ...P.q.toArray().map(r2), ...arr(P.l), ...arr(P.r)]; s.o = orbState(); } if (G.dummy?.own) { const d = G.dummy; s.d = [...arr(d.pos), r2(d.yaw), Math.round(d.hp), d.dead ? 1 : 0, d.stun > 0 ? 1 : 0]; } return s; };
+const pack = e => { const s = { n: e.name, c: IDS.indexOf(e.char), p: arr(e.pos), v: arr(e.vel), y: r2(e.yaw), i: r2(e.pitch), hp: Math.round(e.hp), a: e.awake ? 1 : 0, x: e.dead ? 1 : 0, b: e.block ? 1 : 0, t: e.stun > 0 ? 1 : 0, g: e.ground ? 1 : 0, q: e.grab ? 1 : 0, k: e.kills, m: ['p0', 'p1', 'p2', 'p3'].includes(e.anim) || hold ? e.anim : '' }; if (hold) s.o = 1 << hold.hand; if (G.vr && e.pose) { const P = e.pose; s.h = [...arr(P.h), ...P.q.toArray().map(r2), ...arr(P.l), ...arr(P.r)]; s.o = orbState() | (s.o || 0); } if (G.dummy?.own) { const d = G.dummy; s.d = [...arr(d.pos), r2(d.yaw), Math.round(d.hp), d.dead ? 1 : 0, d.stun > 0 ? 1 : 0]; } return s; };
 net.onState = (id, s) => {
   if (G.mode !== 'game') return; let e = G.ents.get(id); const fresh = !e; if (fresh) { e = makeEnt(id, { char: IDS[num(s.c, 0, 0, 2) | 0] }); e.pos.copy(vec(s.p)); G.feed.push([String(s.n || 'Player').slice(0, 16) + ' joined', 4]); if (captain()) { const l = broken(); for (let i = 0; i < l.length; i += 500) net.send({ k: 'w', l: l.slice(i, i + 500) }); } }
   e.seen = performance.now(); e.name = String(s.n || 'Player').slice(0, 16); setChar(e, IDS[num(s.c, 0, 0, 2) | 0]); e.tp.copy(vec(s.p)); e.vel.copy(vec(s.v)); e.tyaw = num(s.y, 0, -1e4, 1e4); e.pitch = num(s.i); e.hp = num(s.hp, 100, 0, 100); e.kills = num(s.k, 0, 0, 999) | 0; e.block = !!s.b; e.stun = s.t ? 1 : 0; e.ground = !!s.g; e.held = !!s.q; if (e.dead && !s.x) { e.dead = false; e.prev = e.hp; e.pos.copy(e.tp); } if (s.x) e.dead = true;
-  if (s.a && !e.awake) awakenFx(e); e.awake = !!s.a; if (['p0', 'p1', 'p2', 'p3'].includes(s.m) && e.anim !== s.m && !['barrage', 'drag', 'spin'].includes(e.anim)) anim(e, s.m, .3);
+  if (s.a && !e.awake) awakenFx(e); e.awake = !!s.a; if (['castL', 'castR'].includes(s.m)) { if (e.anim !== s.m) anim(e, s.m, .3); e.animT = 0; } else if (['p0', 'p1', 'p2', 'p3'].includes(s.m) && e.anim !== s.m && !['barrage', 'drag', 'spin'].includes(e.anim)) anim(e, s.m, .3);
   if (Array.isArray(s.h) && s.h.length === 13) { const h = s.h.map(v => num(v)); e.tpose = { h: V(h[0], h[1], h[2]), q: new THREE.Quaternion(h[3], h[4], h[5], h[6]).normalize(), l: V(h[7], h[8], h[9]), r: V(h[10], h[11], h[12]) }; e.pose ||= e.tpose; } else e.pose = e.tpose = null; e.orbs = num(s.o, 0, 0, 7) | 0;
   if (Array.isArray(s.d) && G.dummy && !captain()) { const d = G.dummy, v = s.d.map(x => num(x)); d.own = false; d.tp.set(v[0], v[1], v[2]); d.tyaw = v[3]; d.hp = v[4]; if (d.dead && !v[5]) { d.prev = d.hp; d.pos.copy(d.tp); } d.dead = !!v[5]; d.stun = v[6] ? 1 : 0; }
 };
@@ -97,13 +97,26 @@ $('paused').onclick = () => { unlock(); lockMouse(); $('paused').hidden = true; 
 addEventListener('contextmenu', e => { if (e.target === renderer.domElement) e.preventDefault(); });
 addEventListener('keydown', e => {
   if (typing() || e.metaKey || e.ctrlKey) return; keys[e.code] = true; if (e.repeat || G.vr) return; unlock();
-  if (G.mode === 'game') { if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(e.code)) e.preventDefault(); const i = ['Digit1', 'Digit2', 'Digit3', 'Digit4'].indexOf(e.code); if (i >= 0) cast(G.me, i, deskAim()); if (e.code === 'KeyG') { if (!awaken(G.me) && !G.me.awake) { toast(G.me.aw < 100 ? 'Awakening bar is not full yet' : 'Not right now', 1.2); sfx('no'); } } if (e.code === 'KeyM') leave(); if (e.code === 'ShiftLeft' || e.code === 'KeyQ') dash(); }
+  if (G.mode === 'game') { if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(e.code)) e.preventDefault(); const i = ['Digit1', 'Digit2', 'Digit3', 'Digit4'].indexOf(e.code); if (i >= 0) press4(i); if (e.code === 'KeyG') { if (!awaken(G.me) && !G.me.awake) { toast(G.me.aw < 100 ? 'Awakening bar is not full yet' : 'Not right now', 1.2); sfx('no'); } } if (e.code === 'KeyM') leave(); if (e.code === 'ShiftLeft' || e.code === 'KeyQ') dash(); }
 });
-addEventListener('keyup', e => { keys[e.code] = false; }); addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+addEventListener('keyup', e => { keys[e.code] = false; const i = ['Digit1', 'Digit2', 'Digit3', 'Digit4'].indexOf(e.code); if (i >= 0 && hold?.from === null) letGo(i); }); addEventListener('blur', () => { for (const k in keys) keys[k] = false; endHold(); });
+/* Hold to charge, let go to fire. from: 0 left hand, 1 right hand, null for the keyboard. */
+let hold = null;
+function press4(slot, from = null) {
+  const m = G.me; if (hold) return; const mv = moveOf(m, slot); if (!HOLD.has(mv.id)) { cast(m, slot, from === null ? deskAim() : handAim(from), {}); return; }
+  if (refuse(m, slot)) return; const hand = from ?? (slot === 0 ? 0 : 1); hold = { slot, from, hand, id: mv.id, t: 0, orb: new Orb(slot === 0 ? 0x2f8cff : 0xff3048, .01) }; sfx('ready', m.pos, .6); G.holding = slot;
+}
+function letGo(slot) { if (!hold || hold.slot !== slot) return; const h = hold; endHold(); cast(G.me, slot, h.from === null ? deskAim() : handAim(h.from), {}); }
+function endHold() { if (!hold) return; hold.orb.dispose(); hold = null; G.holding = -1; if (G.me && !G.me.lock) G.me.anim = ''; }
+function runHold(dt) {
+  if (!hold) return; const m = G.me; if (!m || !canAct(m) || m.block || moveOf(m, hold.slot).id !== hold.id) { endHold(); return; }
+  hold.t += dt; const n = hold.hand ? 'castR' : 'castL'; if (m.anim !== n) anim(m, n, 1); m.animT = 0; const r = hold.id === 'push' ? .1 + Math.min(1, hold.t * 1.4) * .07 : .08 + Math.min(1, hold.t * 1.4) * .05;
+  const p = handPos(m, hold.hand), d = hold.from === null ? camDir() : VH[hold.hand].dir; hold.orb.set(undefined, r).at(p.addScaledVector(d, r + .07)); hold.orb.tick(dt); if (Math.random() < .5) { const q = V(rand(-1, 1), rand(-1, 1), rand(-1, 1)).normalize().multiplyScalar(.4); spark(hold.orb.pos.clone().add(q), q.multiplyScalar(-2.4), hold.orb.color, .06, .3); } if (hold.from !== null && Math.random() < .2) G.pulse(hold.hand, .15, 20);
+}
 function dash() { const m = G.me; if (!free(m) || m.dcd > 0 || m.en < 8) return; m.en -= 8; m.dcd = 1; const w = wish(); const d = w.lengthSq() > .01 ? w.normalize() : fwd(m.yaw); m.fling = { v: d.multiplyScalar(19), t: .2 }; sfx('whoosh', m.pos, .6); burst(m.pos.clone().setY(m.pos.y + .3), 0xffe0b8, 10, 3, .3, .3); }
 const wish = () => { const f = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0), s = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0); const a = fwd(look.yaw).multiplyScalar(f).add(V(Math.cos(look.yaw), 0, -Math.sin(look.yaw)).multiplyScalar(s)); return a.lengthSq() > 1 ? a.normalize() : a; };
 const camDir = () => V(0, 0, -1).applyQuaternion(camera.getWorldQuaternion(new THREE.Quaternion())), camPos = () => camera.getWorldPosition(V());
-function deskAim() { const m = G.me, o = m.pos.clone().add(V(0, 1.38, 0)), d = camDir(), p = camPos(), t = pickTarget(m, p, d, 45, .035); let at; if (t) at = mid(t); else { const start = p.clone().addScaledVector(d, 4), l = rayWorld(start, d, 60); at = start.addScaledVector(d, Math.max(3, l)); } const D = at.sub(o).normalize(); return { o: o.addScaledVector(D, .45), d: D }; }
+function deskAim() { const m = G.me, o = m.pos.clone().add(V(0, 1.38, 0)), d = camDir(), p = camPos(), t = pickTarget(m, p, d, 45, .035); let at; if (t) at = mid(t); else { const start = p.clone().addScaledVector(d, .4), l = rayWorld(start, d, 60); at = start.addScaledVector(d, Math.max(2, l)); } const D = at.sub(o).normalize(); return { o: o.addScaledVector(D, .45), d: D }; }
 function hubRay() { const r = new THREE.Raycaster(); r.setFromCamera(new THREE.Vector2(mouse.x / innerWidth * 2 - 1, 1 - mouse.y / innerHeight * 2), camera); return pickBoard(boards(), r.ray.origin, r.ray.direction, 30); }
 
 /* ================= headset input ================= */
@@ -121,7 +134,7 @@ G.pulse = (i, a, ms) => { try { src[i]?.gamepad?.hapticActuators?.[0]?.pulse(a, 
 const M4 = new THREE.Matrix4(), Q1 = new THREE.Quaternion(), S1 = V();
 async function enterVR() {
   unlock(); try { session = await navigator.xr.requestSession('immersive-vr', { requiredFeatures: ['local-floor'], optionalFeatures: ['hand-tracking', 'bounded-floor'] }); } catch (e) { $('vrnote').textContent = 'The headset refused to start VR. ' + (e?.message || ''); return; }
-  G.vr = true; sun.castShadow = false; renderer.xr.setFramebufferScaleFactor(1); await renderer.xr.setSession(session); partMat.uniforms.h.value = 1100; hubAlign = true; if (G.me) rigYaw = G.me.yaw; $('paused').hidden = true; redraw();
+  endHold(); G.vr = true; sun.castShadow = false; renderer.xr.setFramebufferScaleFactor(1); await renderer.xr.setSession(session); partMat.uniforms.h.value = 1100; hubAlign = true; if (G.me) rigYaw = G.me.yaw; $('paused').hidden = true; redraw();
   session.addEventListener('end', () => { G.vr = false; G.handsOn = false; session = null; sun.castShadow = true; rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0); camera.position.set(0, 0, 0); for (const h of VH) h.g.visible = h.line.visible = h.dot.visible = false; if (G.me) G.me.pose = null; resetHands(); redraw(); size(); });
 }
 function vrPose(frame) {
@@ -148,10 +161,10 @@ function vrInput(dt) {
   const hands = VH.map((h, i) => h.joints && !used[i] ? read(n => h.joints[n], i) : null), headW = rig.localToWorld(headL.p.clone()), hf = V(0, 0, -1).applyQuaternion(headL.q).applyQuaternion(rig.quaternion);
   if (G.handsOn) { const g = gestures(dt, hands, { p: headW, f: hf, base: rig.position }); out.block = !!g.block; if (g.move) out.move.copy(g.move).multiplyScalar(.8); out.jump = !!g.jump && !(vrInput.j > 0); vrInput.j = g.jump ? .6 : (vrInput.j || 0) - dt; return out; }
   VH.forEach((h, i) => { const gp = src[i]?.gamepad; if (!gp || !h.ok) return; const b = k => (gp.buttons[k]?.value || 0) > .55, ax = gp.axes[2] ?? 0, ay = gp.axes[3] ?? 0;
-    const tr = edge(h, 0, b(0)), sq = edge(h, 1, b(1)); if (tr && !used[i]) cast(m, i * 2, handAim(i), {}); if (sq) cast(m, i * 2 + 1, handAim(i), {});
+    const tr = edge(h, 0, b(0)), sq = edge(h, 1, b(1)); if (hold?.from === i && !h.down[hold.slot % 2]) letGo(hold.slot); if (tr && !used[i]) press4(i * 2, i); if (sq) press4(i * 2 + 1, i);
     if (i === 0) { const yaw = rigYaw + headL.yaw, L = Math.hypot(ax, ay); if (L > .15) out.move.copy(fwd(yaw).multiplyScalar(-ay)).add(V(Math.cos(yaw), 0, -Math.sin(yaw)).multiplyScalar(ax)); if (b(4)) out.block = true; if (edge(h, 5, b(5))) leave(); if (edge(h, 3, b(3))) dashVR(out.move); }
     else { if (Math.abs(ax) > .7 && !turned) { turned = true; rigYaw -= Math.sign(ax) * Math.PI / 4; } else if (Math.abs(ax) < .4) turned = false; if (edge(h, 4, b(4))) out.jump = true; if (edge(h, 5, b(5))) { if (!awaken(m) && !m.awake) { toast('Awakening bar is not full yet', 1.2); sfx('no'); } } }
-    if (G.me && h.vel.length() > 2) vrPunch(m, h.pos.clone().addScaledVector(h.vel.clone().normalize(), .05), h.vel, i); });
+    if (G.me && hold?.hand !== i && h.vel.length() > 2) vrPunch(m, h.pos.clone().addScaledVector(h.vel.clone().normalize(), .05), h.vel, i); });
   if (VH[0].ok && VH[1].ok) { const f = hf.clone().setY(0).normalize(), r = V(-f.z, 0, f.x), a = VH[0].pos, b = VH[1].pos; if (a.clone().sub(b).dot(r) > .06 && a.distanceTo(b) < .42 && a.y > headW.y - .65 && a.clone().sub(headW).dot(f) > .1) out.block = true; } return out;
 }
 const dashVR = w => { const m = G.me; if (!free(m) || m.dcd > 0 || m.en < 8) return; m.en -= 8; m.dcd = 1; m.fling = { v: (w.lengthSq() > .1 ? w.clone().normalize() : fwd(m.yaw)).multiplyScalar(15), t: .2 }; sfx('whoosh', m.pos, .6); };
@@ -160,7 +173,7 @@ const dashVR = w => { const m = G.me; if (!free(m) || m.dcd > 0 || m.en < 8) ret
 function physics(e, dt, w, jump, speed) {
   for (const k of ['lock', 'safe', 'stun', 'fl', 'pcd', 'dcd', 'fast', 'slow']) e[k] = Math.max(0, (e[k] || 0) - dt); for (let i = 0; i < 4; i++) e.cd[i] = Math.max(0, e.cd[i] - dt); e.hcd[0] -= dt; e.hcd[1] -= dt; e.held = !!e.grab;
   if (e.path) { const p = e.path; p.t += dt; const k = Math.min(1, p.t / p.d); e.pos.lerpVectors(p.a, p.b, k); e.pos.y = lerp(p.a.y, p.b.y, k) + 4 * p.h * k * (1 - k); e.vel.set(0, 0, 0); e.ground = false; if (k >= 1) { e.path = null; e.ground = true; } return; }
-  if (e.grab) { const g = e.grab, b = G.ents.get(g.by); g.t -= dt; if (!b || b.dead || g.t <= 0) e.grab = null; else { const to = b.pos.clone().addScaledVector(fwd(b.yaw), 1.15); to.y += g.up || .12; e.pos.lerp(to, damp(26, dt)); e.vel.set(0, 0, 0); e.ground = false; e.yaw = b.yaw + Math.PI; return; } }
+  if (e.grab) { const g = e.grab, b = G.ents.get(g.by); g.t -= dt; if (!b || b.dead || g.t <= 0) e.grab = null; else { const to = b.pos.clone().addScaledVector(fwd(b.yaw), 1.45); to.y += g.up || .12; e.pos.lerp(to, damp(26, dt)); e.vel.set(0, 0, 0); e.ground = false; e.yaw = b.yaw + Math.PI; return; } }
   const move = V(); if (!e.dead && !(e.stun > 0) && !(e.fl > 0)) move.copy(w); let sp = speed * (e.fast > 0 ? 1.6 : 1) * (e.slow > 0 ? .5 : 1) * (e.block ? .4 : 1) * (e.lock > 0 && !e.auto ? .35 : 1);
   if (e.auto && !e.dead && !(e.stun > 0)) { e.auto.t -= dt; if (e.auto.t <= 0) e.auto = null; else { move.copy(fwd(e.yaw)); sp = e.auto.sp; } }
   if (e.stick) { const t = G.ents.get(e.stick.id); e.stick.t -= dt; if (!t || t.dead || e.stick.t <= 0) e.stick = null; else { const v = t.pos.clone().sub(e.pos).setY(0), d = v.length(); if (!G.vr && d > .3) look.yaw += Math.atan2(Math.sin(Math.atan2(-v.x, -v.z) - look.yaw), Math.cos(Math.atan2(-v.x, -v.z) - look.yaw)) * damp(12, dt); if (d > 1.35) { move.copy(v.normalize()); sp = Math.min(15, (d - 1.2) * 14); } else move.set(0, 0, 0); } }
@@ -181,7 +194,7 @@ function runDummy(d, dt) {
 /* ================= main loop ================= */
 function size() { if (renderer.xr.isPresenting) return; renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); partMat.uniforms.h.value = innerHeight * renderer.getPixelRatio() * .8; } addEventListener('resize', size);
 $('flip').onclick = () => { view = 1 - view; $('flip').textContent = view ? 'Show fighters' : 'Show lobbies'; };
-let last = 0, sendT = 0, camD = 4; const shake = V();
+let last = 0, sendT = 0, bob = 0, eyeY = EYE; const shake = V();
 function step(now, frame) {
   const dt = Math.min(.05, Math.max(.001, (now - last) / 1000)); last = now; G.time += dt; if (G.toastT > 0) G.toastT -= dt; for (const f of G.feed) f[1] -= dt; while (G.feed.length && G.feed[0][1] <= 0) G.feed.shift();
   const vr = G.vr && frame && vrPose(frame), me = G.me; let inp = { move: V(), jump: false, block: false };
@@ -197,16 +210,16 @@ function step(now, frame) {
       e.animT += dt; if (e.animT > e.animD) e.anim = '';
       if (!e.own) { const d = e.pos.distanceTo(e.tp); d > 7 ? e.pos.copy(e.tp) : e.pos.lerp(e.tp, damp(15, dt)); e.yaw += Math.atan2(Math.sin(e.tyaw - e.yaw), Math.cos(e.tyaw - e.yaw)) * damp(15, dt); e.aimSeen = fwd(e.yaw).multiplyScalar(Math.cos(e.pitch)).setY(Math.sin(e.pitch)); if (e.tpose) { const k = damp(18, dt); e.pose.h.lerp(e.tpose.h, k); e.pose.q.slerp(e.tpose.q, k); e.pose.l.lerp(e.tpose.l, k); e.pose.r.lerp(e.tpose.r, k); } if (e.isDummy && captain()) e.own = true; if (!e.isDummy && performance.now() - e.seen > 9000) { net.gone(e.id); continue; } }
       if (e.hp < e.prev - .8) { e.avatar.fl = 1; e.wobble = Math.min(.6, (e.prev - e.hp) * .04 + .1); if (e.prev - e.hp >= 1) floatText(mid(e).setY(e.pos.y + 1.9), String(Math.round(e.prev - e.hp)), e === m ? '#ff6b4a' : '#fff'); } e.prev = e.hp;
-      e.avatar.root.visible = !(vr && e === m); e.avatar.update(dt, e); if (e.avatar.tag) { e.avatar.tag.visible = e !== m && !e.dead; e.avatar.label(e.name, e.hp, e.awake); }
+      e.fp = !vr && e === m; e.avatar.root.visible = !(vr && e === m); e.avatar.update(dt, e); if (e.avatar.tag) { e.avatar.tag.visible = e !== m && !e.dead; e.avatar.label(e.name, e.hp, e.awake); }
       if (!e.own && e.orbs) for (const i of [0, 1]) if (e.orbs & (i + 1) || e.orbs & 4 && i) { const p = e.avatar.handWorld(i); burst(p, e.orbs & 4 ? 0xa63dff : i ? CHARS[e.char].accent : CHARS[e.char].color, 1, .4, .5, .12); }
     }
     if ((sendT += dt) > .07) { sendT = 0; net.flush(pack(m)); }
   } else if (vr) lastHead.copy(headL.p);
   if (G.mode === 'hub') { pickB.tick(dt); lobB.tick?.(dt); } else if (G.me && G.me.pos.distanceTo(swapB.root.position) < 16) swapB.tick(dt);
-  G.cam = camera.position; G.camQ = camera.quaternion; updateWorld(dt); updateFx(dt); G.shake = Math.max(0, G.shake - dt * 1.6);
+  runHold(dt); G.cam = camera.position; G.camQ = camera.quaternion; updateWorld(dt); updateFx(dt); G.shake = Math.max(0, G.shake - dt * 1.6);
   if (!vr && !G.vr) {
     const c = camera; if (G.mode === 'hub' || !G.me) { const wide = innerWidth / innerHeight > 1.25, half = Math.tan(25 * Math.PI / 180) * c.aspect; if (c.fov !== 50) { c.fov = 50; c.updateProjectionMatrix(); } $('flip').hidden = wide; const px = wide ? .02 : view ? 2.32 : -1.6, need = wide ? 3.95 / half : (view ? 1.6 : 2.1) / half, z = -3.3 + Math.max(3.75, need); const mx = wide ? (mouse.x / innerWidth - .5) * .25 : 0; c.position.lerp(V(px + mx, 1.72, z).add(HUB), c.userData.hub ? damp(8, dt) : 1); c.userData.hub = true; c.lookAt(HUB.x + px + mx * .4, HUB.y + 1.62, HUB.z - 3.4); hover(hubRay()); renderer.domElement.style.cursor = hubRay()?.id ? 'pointer' : 'default'; }
-    else { c.userData.hub = false; if (c.fov !== 62) { c.fov = 62; c.updateProjectionMatrix(); } renderer.domElement.style.cursor = 'none'; if (keys.KeyE) look.yaw -= 2.2 * dt; const m = G.me, q = new THREE.Quaternion().setFromEuler(new THREE.Euler(look.pitch, look.yaw, 0, 'YXZ')), at = m.pos.clone().add(V(0, 1.72, 0)).add(V(.62, 0, 0).applyQuaternion(q)), back = V(0, .12, 1).normalize().applyQuaternion(q); let D = 4.3; for (let t = .4; t < 4.4; t += .2) { const p = at.clone().addScaledVector(back, t); if (p.y < .25 || rayWorld(p, back, .2) < .2) { D = Math.max(.5, t - .3); break; } } camD = D < camD ? D : lerp(camD, D, damp(6, dt)); shake.set(rand(-1, 1), rand(-1, 1), rand(-1, 1)).multiplyScalar(G.shake * .16); c.position.copy(at).addScaledVector(back, camD).add(shake); c.quaternion.copy(q); hover(pickBoard([swapB], camPos(), camDir(), 13)); }
+    else { c.userData.hub = false; if (c.fov !== 74) { c.fov = 74; c.updateProjectionMatrix(); } renderer.domElement.style.cursor = 'none'; if (keys.KeyE) look.yaw -= 2.2 * dt; const m = G.me, q = new THREE.Quaternion().setFromEuler(new THREE.Euler(look.pitch, look.yaw, 0, 'YXZ')), sp = m.ground ? Math.min(1, Math.hypot(m.vel.x, m.vel.z) / 7) : 0; bob += dt * 10.5 * sp; eyeY = lerp(eyeY, m.dead ? .45 : EYE, damp(8, dt)); shake.set(rand(-1, 1), rand(-1, 1), rand(-1, 1)).multiplyScalar(G.shake * .09); c.position.copy(m.pos).add(V(0, eyeY + Math.abs(Math.sin(bob)) * .035 * sp, 0)).add(shake); c.quaternion.copy(q); hover(pickBoard([swapB], camPos(), camDir(), 13)); }
   }
   sky.position.copy(vr ? rig.position : camera.position); if (vr) { rig.updateMatrixWorld(true); vrHud(dt, rig.localToWorld(headL.p.clone()), headL.q.clone().premultiply(rig.quaternion)); } else panel.visible = veil.visible = false; drawHud(); renderer.render(scene, camera);
 }

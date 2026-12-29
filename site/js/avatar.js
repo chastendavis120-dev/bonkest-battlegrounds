@@ -76,6 +76,7 @@ function bend(a, b, l1, l2, hint, out) {
 }
 const span = (m, a, b) => { m.position.copy(a); t1.copy(b).sub(a); const l = t1.length(); m.quaternion.setFromUnitVectors(Y, t1.divideScalar(l || 1)); m.scale.set(1, Math.max(.01, l), 1); };
 
+export const EYE = 1.64;
 export class Avatar {
   constructor(id, tag = true) {
     this.id = id; const d = design(id); this.root = new THREE.Group(); this.body = new THREE.Group(); this.root.add(this.body);
@@ -113,9 +114,15 @@ export class Avatar {
     else if (a === 'barrage') { const q = T * 34; W[0].set(-.12 + Math.sin(q * .7) * .1, 1.3 + Math.cos(q * 1.3) * .13, -.28 - Math.max(0, Math.sin(q)) * .36); W[1].set(.12 + Math.sin(q * .6) * .1, 1.3 + Math.sin(q * 1.1) * .13, -.28 - Math.max(0, -Math.sin(q)) * .36); twist = Math.sin(q) * .25; lean = .15; }
     else if (a === 'drag') { W[1].set(.08, 1.3, -.58); W[0].set(-.1, 1.22, -.5); lean = .38; } else if (a === 'smash') { const u = k < .4 ? k / .4 : 1 - (k - .4) / .25; W[0].set(-.14, lerp(.7, 1.85, clamp(u, 0, 1)), -.4); W[1].set(.14, lerp(.7, 1.85, clamp(u, 0, 1)), -.4); crouch = k > .55 ? .22 : 0; lean = k > .55 ? .35 : -.15; }
     else if (a === 'stomp') { F[0].set(-.12, k < .45 ? k * 1.8 : 0, -.12); crouch = k > .45 ? .16 : 0; W[0].set(-.5, 1.1, 0); W[1].set(.5, 1.1, 0); } else if (a === 'dive') { lean = .9; W[0].set(-.12, 1.5, -.5); W[1].set(.12, 1.5, -.5); } else if (a === 'plow') { lean = .5; W[0].set(-.22, 1.3, -.42); W[1].set(.22, 1.3, -.42); }
+    if (e.fp) {                                            // first person: keep the hands where you can see them
+      if (!a && !e.block && !(e.stun > 0)) { W[0].set(-.27, 1.41 + br + Math.abs(sw) * .03 * am, -.46 + sw * .07 * am); W[1].set(.27, 1.41 + br + Math.abs(sw) * .03 * am, -.46 - sw * .07 * am); }
+      if (a === 'raise') { W[0].set(-.42, 1.7, -.42); W[1].set(.42, 1.7, -.42); } if (a === 'spin') { spin = 0; F[1].set(.12, .15 + pop * 1.15, -.35 - pop * .6); W[0].set(-.32, 1.42, -.4); W[1].set(.34, 1.4, -.4); } if (a === 'castL') W[1].set(.27, 1.38, -.42); if (a === 'castR') W[0].set(-.27, 1.38, -.42); if (['barrage', 'p0', 'p1', 'p2', 'drag'].includes(a)) { W[0].y += .16; W[1].y += .16; W[0].z -= .06; W[1].z -= .06; } lean = 0; crouch = 0; tilt = 0;
+    }
     if (e.held) { W[0].set(-.45, 1.1 + Math.sin(T * 14) * .15, .2); W[1].set(.45, 1.1 - Math.sin(T * 14) * .15, .2); lean = -.35; F[0].set(-.12, .1, .2 + Math.sin(T * 12) * .15); F[1].set(.12, .1, .2 - Math.sin(T * 12) * .15); }
-    if (e.block) { W[0].set(.13, 1.42, -.36); W[1].set(-.13, 1.42, -.38); crouch = .1; lean = .08; }
-    this.fall = lerp(this.fall || 0, e.dead ? 1 : 0, damp(9, dt)); b.rotation.set(this.fall * 1.5, spin, tilt); b.position.y = this.fall * .18;
+    if (e.block) { W[0].set(.13, 1.42, -.36); W[1].set(-.13, 1.42, -.38); crouch = .1; lean = .08; if (e.fp) { W[0].set(.1, 1.54, -.4); W[1].set(-.1, 1.55, -.44); crouch = lean = 0; } }
+    this.fall = lerp(this.fall || 0, e.dead ? 1 : 0, damp(9, dt)); b.rotation.set(this.fall * 1.5, spin, tilt); b.position.set(0, this.fall * .18, 0);
+    for (const o of [this.head, this.torso, this.legs[0].u, this.legs[0].f, this.legs[0].h]) o.visible = !e.fp; for (const o of [this.legs[1].u, this.legs[1].f, this.legs[1].h]) o.visible = !e.fp || a === 'p3' || a === 'spin'; for (const A of this.arms) A.u.visible = A.f.visible = A.h.visible = !(e.fp && e.dead);
+    if (e.fp) { b.rotation.set(e.pitch, 0, 0); b.position.set(0, EYE - Math.cos(e.pitch) * EYE, -Math.sin(e.pitch) * EYE); }
     this.lean = lerp(this.lean, lean, damp(12, dt)); this.twist = lerp(this.twist, twist, damp(20, dt)); if (e.wobble) { this.w = e.wobble; e.wobble = 0; } this.w *= Math.exp(-dt * 4);
     const wob = Math.sin(T * 18) * this.w, hipY = .9 - crouch, sL = Math.sin(this.lean), cL = Math.cos(this.lean); let hy = hipY + .52 * cL, hz = -.52 * sL, hx = wob * .3;
     let hq = null, X = 0, Zz = 0;

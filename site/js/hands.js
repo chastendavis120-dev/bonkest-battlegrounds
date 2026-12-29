@@ -21,9 +21,10 @@ export function read(J, side) {          // J(name) -> world position of a joint
 }
 
 const H = [0, 1].map(() => ({ s: 0, t: 0, hold: 0, orb: null, ref: 0, aim: null, was: null, last: V(), v: V(), snapT: 0 }));
+let run = 0;                       // 0..1, how hard you are swinging your arms
 let both = { awake: 0, palms: 0, spin: 0, spinQ: null, purple: 0, purpleS: 0 };
 const drop = h => { h.s = 0; h.t = 0; if (h.orb) { h.orb.dispose(); h.orb = null; } };
-export function resetHands() { H.forEach(drop); both = { awake: 0, palms: 0, spin: 0, spinQ: null, purple: 0, purpleS: 0 }; }
+export function resetHands() { run = 0; H.forEach(drop); both = { awake: 0, palms: 0, spin: 0, spinQ: null, purple: 0, purpleS: 0 }; }
 export const orbState = () => (H[0].orb ? 1 : 0) | (H[1].orb ? 2 : 0) | (both.purple ? 4 : 0);
 // progress for the HUD: which slot is being signed and how far along (0..1)
 export const progress = i => { const me = G.me; if (!me) return 0; const s = j => H[j].s / 4; if (i === 0) return both.purple ? 0 : s(0); if (i === 1) return both.purple ? 0 : s(1); if (i === 2) return me.awake ? (both.purple ? .6 + both.purpleS * .2 : Math.min(s(0), s(1))) : 0; return me.awake ? clamp(both.palms / .5, 0, 1) : clamp(Math.max(H[0].snapT, H[1].snapT) / .16, 0, 1); };
@@ -43,8 +44,11 @@ export function gestures(dt, hands, head) {
   // awakening: right fist, left palm resting on its knuckles
   if (l && r && !me.awake && r.fist && !l.fist && Math.min(l.palm.distanceTo(r.knuckle), l.knuckle.distanceTo(r.knuckle)) < .085) { both.awake += dt; if (both.awake > .3) { both.awake = -2; H.forEach(drop); if (!awaken(me)) { toast(me.aw < 100 ? 'Awakening bar is not full yet' : 'Not right now', 1.2); sfx('no'); } } return out; } else both.awake = both.awake < 0 ? Math.min(0, both.awake + dt) : 0;
 
-  // walk: point with your left index finger. Point up to jump.
-  if (l && l.point && H[0].s === 0) { if (l.pointDir.y > .8) out.jump = true; else out.move = l.pointDir.clone().setY(0).normalize(); }
+  // run: swing your arms like you are jogging, one up while the other goes down.
+  // You run the way you are looking. It takes a couple of swings to start.
+  const [A0, B0] = H.map(q => V(0, q.v.y, q.v.dot(flat))), calm = H.every(q => q.s === 0 || q.s === 3), swing = l && r && calm && A0.dot(B0) < 0 ? Math.min(A0.length(), B0.length()) : 0;
+  run = clamp(run + (swing > .3 ? Math.min(swing, 1.6) * 3.2 : -1.9) * dt, 0, 1); if (run > .35) out.move = flat.clone().multiplyScalar(clamp(.55 + run * .6, 0, 1.15));
+  if (l && l.point && H[0].s === 0 && l.pointDir.y > .8) out.jump = true;      // point up to jump
 
   // purple: once combined it sits on the right hand until you close and open it
   if (both.purple) {
@@ -99,7 +103,7 @@ export function gestures(dt, hands, head) {
       q.snapT = h.snap ? q.snapT + dt : 0; if (q.snapT > .16) { q.snapT = -1; if (reason(me, 3) !== 'cooling') cast(me, 3, aimFrom(h, head), { vr: true }); }
     } else q.snapT = 0;
     if (h.fist) { if (q.was !== 'fist' && q.was !== 'closing') q.was = 'closing'; else q.was = 'fist'; } else if (!h.ok && !h.snap) q.was = 'open';
-    if (q.s === 0 && q.v.length() > 1.9) vrPunch(me, h.knuckle, q.v, i);
+    if (q.s === 0 && run < .35 && q.v.length() > 1.9) vrPunch(me, h.knuckle, q.v, i);
   });
   return out;
 }
